@@ -36,6 +36,9 @@ final class AppModel: ObservableObject {
     // 翻译
     let translator = TranslateController()
 
+    // 多仓 Git 管理
+    let gitWorkspace = GitWorkspaceStore()
+
     /// 由主窗口注入；关闭主窗口后仍可用来重新打开它。
     var openMainWindow: (() -> Void)?
 

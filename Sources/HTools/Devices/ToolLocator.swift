@@ -56,6 +56,10 @@ enum ToolLocator {
         locate(named: "bundletool")
     }
 
+    static func git() -> URL? {
+        locate(named: "git")
+    }
+
     static func apkInspector() ->(url: URL, kind: APKInspectorKind)? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let sdkRoots = [

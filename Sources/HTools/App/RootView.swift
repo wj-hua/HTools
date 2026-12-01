@@ -10,6 +10,7 @@ enum AppSection: String, CaseIterable, Identifiable {
     case snip
     case translate
     case tasks
+    case gitWorkspace
     case finderMenu
     case devices
     case cooler
@@ -29,6 +30,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .snip: return "截图"
         case .translate: return "翻译"
         case .tasks: return "任务清单"
+        case .gitWorkspace: return "多仓 Git"
         case .finderMenu: return "右键菜单"
         case .devices: return "手机调试"
         case .cooler: return "散热背夹"
@@ -48,6 +50,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .snip: return "camera.viewfinder"
         case .translate: return "translate"
         case .tasks: return "checklist"
+        case .gitWorkspace: return "arrow.triangle.branch"
         case .finderMenu: return "cursorarrow.click.2"
         case .devices: return "iphone.gen3"
         case .cooler: return "fan"
@@ -68,6 +71,7 @@ struct RootView: View {
                 selection: $selection,
                 processMonitor: model.processMonitor,
                 taskStore: model.taskStore,
+                gitWorkspace: model.gitWorkspace,
                 snip: model.snip,
                 devices: model.devices
             )
@@ -102,6 +106,8 @@ struct RootView: View {
             TranslateView(translator: model.translator, snip: model.snip)
         case .tasks:
             TasksView(store: model.taskStore)
+        case .gitWorkspace:
+            GitWorkspaceView(store: model.gitWorkspace)
         case .finderMenu:
             FinderMenuView()
         case .devices:
@@ -120,6 +126,7 @@ private struct SidebarView: View {
     @Binding var selection: AppSection
     @ObservedObject var processMonitor: ProcessMonitor
     @ObservedObject var taskStore: TaskStore
+    @ObservedObject var gitWorkspace: GitWorkspaceStore
     @ObservedObject var snip: SnipController
     @ObservedObject var devices: DeviceController
 
@@ -137,6 +144,7 @@ private struct SidebarView: View {
                 row(.snip, badge: snip.pins.count)
                 row(.translate)
                 row(.tasks, badge: taskStore.pendingCount)
+                row(.gitWorkspace, badge: gitWorkspace.totalBehindCount)
                 row(.finderMenu)
                 row(.sleep)
             }
