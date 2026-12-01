@@ -26,8 +26,9 @@ struct CloudDevice: Codable, Identifiable {
 
 @MainActor
 final class CloudClipboardStore: ObservableObject {
-    @Published private(set) var endpoint: String = UserDefaults.standard.string(forKey: "cloudClipboardEndpoint") ?? "https://www.gtcode.xyz/clipboard-api"
+    @Published private(set) var endpoint: String = UserDefaults.standard.string(forKey: "cloudClipboardEndpoint") ?? ""
     @Published private(set) var token: String = ""
+    var isConfigured: Bool { !endpoint.isEmpty && !token.isEmpty }
     @Published var enabled: Bool = UserDefaults.standard.bool(forKey: "cloudClipboardEnabled") {
         didSet {
             UserDefaults.standard.set(enabled, forKey: "cloudClipboardEnabled")
@@ -89,16 +90,21 @@ final class CloudClipboardStore: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
-        if token.isEmpty {
+        if token.isEmpty || endpoint.isEmpty {
             let configURL = queueURL.deletingLastPathComponent().appendingPathComponent("cloud-clipboard-connection.json")
             if let data = try? Data(contentsOf: configURL),
                let config = try? JSONDecoder().decode([String: String].self, from: data),
-               let address = config["url"], let key = config["token"] {
-                saveConnection(address: address, key: key, restoring: true)
+               let address = config["url"], !address.isEmpty {
+                if token.isEmpty, let key = config["token"] {
+                    saveConnection(address: address, key: key, restoring: true)
+                } else if endpoint.isEmpty, (try? baseURL(address: address)) != nil {
+                    endpoint = address
+                    UserDefaults.standard.set(address, forKey: "cloudClipboardEndpoint")
+                }
             }
         }
         updateStatus()
-        if !token.isEmpty { Task { await refresh() } }
+        if isConfigured { Task { await refresh() } }
     }
 
     func saveConnection(address: String, key: String, restoring: Bool = false) {
@@ -207,7 +213,7 @@ final class CloudClipboardStore: ObservableObject {
     }
 
     private func tick() {
-        if enabled, !token.isEmpty {
+        if enabled, isConfigured {
             capture()
             if !uploading, !pending.isEmpty, Date() >= nextRetry {
                 uploading = true
@@ -315,7 +321,7 @@ final class CloudClipboardStore: ObservableObject {
     }
 
     private func updateStatus() {
-        if token.isEmpty { status = "请先设置服务器连接" }
+        if !isConfigured { status = "请先设置服务器连接" }
         else if !enabled { status = "同步已暂停" }
         else if pending.isEmpty { status = "正在监听 Mac 复制内容" }
         else { status = "待同步 \(pending.count) 条" }

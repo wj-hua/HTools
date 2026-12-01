@@ -1,0 +1,22 @@
+[Unit]
+Description=Private cross-device clipboard API
+After=network.target
+
+[Service]
+User=clipboard-api
+Group=clipboard-api
+EnvironmentFile=/etc/clipboard-api.env
+ExecStart=/usr/bin/python3 /opt/clipboard-api/clipboard_server.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+StateDirectoryMode=0700
+StateDirectory=clipboard-api
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/clipboard-api
+
+[Install]
+WantedBy=multi-user.target

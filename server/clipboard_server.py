@@ -20,7 +20,7 @@ TOKEN = os.environ['CLIPBOARD_TOKEN']
 if len(TOKEN) < 32:
     raise RuntimeError('CLIPBOARD_TOKEN must contain at least 32 characters')
 RETENTION_DAYS = int(os.environ.get('CLIPBOARD_RETENTION_DAYS', '0'))
-DB_PATH = os.environ.get('CLIPBOARD_DB', '/var/lib/mino-clipboard/clipboard.sqlite3')
+DB_PATH = os.environ.get('CLIPBOARD_DB', '/var/lib/clipboard-api/clipboard.sqlite3')
 os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
 lock = threading.Lock()
 db = sqlite3.connect(DB_PATH, check_same_thread=False)

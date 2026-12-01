@@ -25,13 +25,13 @@ struct CloudClipboardView: View {
                         }
                         Spacer()
                         Toggle("自动同步", isOn: $store.enabled).toggleStyle(.switch)
-                            .disabled(store.token.isEmpty)
+                            .disabled(!store.isConfigured)
                     }
-                    Text("Mac 复制的文本和图片会上传到阿里云，Android 可复制或下载。云端只保留最新 50 条\(store.retentionDays > 0 ? "，超过 \(store.retentionDays) 天也会删除" : "，超出的旧记录及图片自动删除")。")
+                    Text("Mac 复制的文本和图片会上传到自建云端服务，Android 可复制或下载。云端只保留最新 50 条\(store.retentionDays > 0 ? "，超过 \(store.retentionDays) 天也会删除" : "，超出的旧记录及图片自动删除")。")
                         .font(.callout).foregroundStyle(.secondary).padding(.top, 8)
                     HStack {
                         Button("连接设置", systemImage: "gearshape") { address = store.endpoint; key = store.token; showingConnection = true }
-                        Button("添加 Android 设备…", systemImage: "plus") { deviceName = ""; addingDevice = true }.disabled(store.token.isEmpty)
+                        Button("添加 Android 设备…", systemImage: "plus") { deviceName = ""; addingDevice = true }.disabled(!store.isConfigured)
                         Spacer()
                         if store.pendingCount > 0 {
                             Text("待同步 \(store.pendingCount) 条").font(.caption).foregroundStyle(.secondary)
@@ -40,7 +40,7 @@ struct CloudClipboardView: View {
                             }
                         }
                         Button("刷新", systemImage: "arrow.clockwise") { Task { await store.refresh() } }
-                            .disabled(store.isRefreshing || store.token.isEmpty)
+                            .disabled(store.isRefreshing || !store.isConfigured)
                     }
                     }
                 }
@@ -97,11 +97,11 @@ struct CloudClipboardView: View {
         }
         .navigationTitle("跨设备粘贴板")
         .toast($store.toastMessage)
-        .task { if !store.token.isEmpty { await store.refresh(); await store.refreshDevices() } }
+        .task { if store.isConfigured { await store.refresh(); await store.refreshDevices() } }
         .sheet(isPresented: $showingConnection) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("服务器连接").font(.title2.bold())
-                TextField("HTTPS 服务器地址", text: $address)
+                TextField("HTTPS 服务器地址（例如 https://example.com/clipboard-api）", text: $address)
                 SecureField("连接密钥", text: $key)
                 Text("这是 Mac 的主密钥，保存在 macOS 钥匙串中，不要复制到其他设备。Android 设备请用“添加 Android 设备”获取独立密钥。")
                     .font(.caption).foregroundStyle(.secondary)

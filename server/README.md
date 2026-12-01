@@ -3,28 +3,29 @@
 Mac HTools 自动上传文本和图片，Android 小纸夹读取、复制和下载。
 使用 Python 标准库、SQLite、现有 Nginx HTTPS，不增加第三方运行时依赖。
 
-## 当前部署
+## 部署示例
 
-- 阿里云：`/opt/mino-clipboard/clipboard_server.py`
-- systemd：`mino-clipboard.service`，开机自动启动、失败自动重启。
-- 数据库：`/var/lib/mino-clipboard/clipboard.sqlite3`，由专用系统用户管理。
-- 环境配置：`/etc/mino-clipboard.env`（权限 600），密钥不写入代码。
-- HTTPS：`https://www.gtcode.xyz/clipboard-api`。
-- 服务监听 Docker 网桥 `10.255.1.1:18081`，由现有 `vibecoding` Nginx 代理。
-- 原 Nginx 配置备份：`/opt/vibecoding/nginx.conf.clipboard-backup-*`。
+以下路径、服务名与监听地址均为示例，请按实际服务器环境替换：
+
+- 程序目录：`/opt/clipboard-api/clipboard_server.py`
+- systemd：参考 [clipboard-api.service.example](clipboard-api.service.example)，开机自动启动、失败自动重启。
+- 数据库：`/var/lib/clipboard-api/clipboard.sqlite3`（可通过 `CLIPBOARD_DB` 指定），由专用系统用户管理。
+- 环境配置：`/etc/clipboard-api.env`（权限 600），密钥通过环境变量注入，不写入代码或仓库。
+- HTTPS：由前置 Nginx 反向代理提供（如 `https://<your-domain>/clipboard-api`），后端仅监听本机或内网回环地址（如 `127.0.0.1:18081`）。
 
 ```sh
-systemctl status mino-clipboard
-journalctl -u mino-clipboard --since '10 minutes ago'
-systemctl restart mino-clipboard
+systemctl status clipboard-api
+journalctl -u clipboard-api --since '10 minutes ago'
+systemctl restart clipboard-api
 ```
 
 环境配置格式（密钥使用随机生成的至少 32 字符）：
 
 ```ini
 CLIPBOARD_TOKEN=<随机密钥>
-CLIPBOARD_HOST=10.255.1.1
+CLIPBOARD_HOST=127.0.0.1
 CLIPBOARD_PORT=18081
+CLIPBOARD_DB=/var/lib/clipboard-api/clipboard.sqlite3
 CLIPBOARD_RETENTION_DAYS=0
 ```
 
@@ -34,12 +35,12 @@ CLIPBOARD_RETENTION_DAYS=0
 文本和图片直接存于同一 SQLite 记录，删除时一起清除；启用 `secure_delete`，
 释放的数据库页可复用，数据库文件不会每次删除后立即缩小。
 
-Nginx HTTPS server 中的代理配置：
+Nginx HTTPS server 中的代理配置示例：
 
 ```nginx
 location /clipboard-api/ {
     client_max_body_size 21m;
-    proxy_pass http://10.255.1.1:18081/;
+    proxy_pass http://127.0.0.1:18081/;
     proxy_set_header Host $host;
     proxy_set_header Authorization $http_authorization;
     proxy_connect_timeout 5s;
@@ -95,7 +96,7 @@ Android 8/9 使用只读、按 URI 授权的 ContentProvider 和最多 50 张私
 
 Mac 固定证书签名构建；Android `assembleDebug lintDebug`；
 独立临时数据库验证最新 50 条、图片内容清理、按天过期、鉴权、重复上传幂等、删除；
-实际阿里云 HTTPS 接口和错误密钥拒绝访问；Mac 真实剪贴板文本、图片自动上传；
+实际 HTTPS 接口和错误密钥拒绝访问；Mac 真实剪贴板文本、图片自动上传；
 Android 模拟器展示、文本复制后完整粘贴、图片复制及系统文件保存窗口下载（与 Mac 原图逐字节一致）；
 服务离线时本地落盘、Mac 重启后继续上传且清理队列文件；Mac 和 Android 浅色、深色截图检查。
 连接的实体手机已升级安装并配对；实体手机锁屏，界面操作验证使用模拟器完成。
