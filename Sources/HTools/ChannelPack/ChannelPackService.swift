@@ -6,6 +6,19 @@ enum ChannelPackService {
     static let defaultChannels = ["huawei", "honor", "xiaomi", "oppo", "vivo", "yingyongbao", "xinhuamm"]
     private static let fingerprintCache = KeystoreFingerprintCache()
 
+    /// 去掉原 APK 文件名（不含扩展名）中的 `.`，例如 `中国保山_1.0.3.apk` -> `中国保山_103`。
+    static func sanitizedAPKBaseName(for apkURL: URL) -> String {
+        apkURL.deletingPathExtension()
+            .lastPathComponent
+            .replacingOccurrences(of: ".", with: "")
+    }
+
+    /// 默认渠道包输出目录：`<APK 同级目录>/<去点文件名>_渠道包`。
+    static func defaultOutputDirectory(for apkURL: URL) -> URL {
+        apkURL.deletingLastPathComponent()
+            .appending(path: "\(sanitizedAPKBaseName(for: apkURL))_渠道包", directoryHint: .isDirectory)
+    }
+
     // MARK: - 工程目录发现与校验
 
     static func isValidWorkspace(_ url: URL) -> Bool {
@@ -425,7 +438,7 @@ enum ChannelPackService {
             throw ChannelPackError.commandFailed(tool: "7zz 解压 Manifest", detail: extractResult.combinedText)
         }
 
-        let apkBaseName = apkURL.deletingPathExtension().lastPathComponent
+        let apkBaseName = sanitizedAPKBaseName(for: apkURL)
         let maxConcurrency = min(cleanedChannels.count, max(2, ProcessInfo.processInfo.activeProcessorCount / 2))
 
         var resultsByChannel: [String: ChannelBuildItem] = [:]

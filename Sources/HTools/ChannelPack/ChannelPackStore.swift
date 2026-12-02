@@ -162,9 +162,7 @@ final class ChannelPackStore: ObservableObject {
         buildItems = []
 
         if !customOutputDirectory || outputDirectoryURL == nil {
-            let base = url.deletingPathExtension().lastPathComponent
-            outputDirectoryURL = url.deletingLastPathComponent()
-                .appending(path: "\(base)_channels", directoryHint: .isDirectory)
+            outputDirectoryURL = ChannelPackService.defaultOutputDirectory(for: url)
         }
 
         isInspectingAPK = true
@@ -268,9 +266,7 @@ final class ChannelPackStore: ObservableObject {
     func resetOutputDirectoryToAPKFolder() {
         customOutputDirectory = false
         if let apkURL {
-            let base = apkURL.deletingPathExtension().lastPathComponent
-            outputDirectoryURL = apkURL.deletingLastPathComponent()
-                .appending(path: "\(base)_channels", directoryHint: .isDirectory)
+            outputDirectoryURL = ChannelPackService.defaultOutputDirectory(for: apkURL)
         } else {
             outputDirectoryURL = nil
         }

@@ -51,7 +51,7 @@ enum HToolsMCP {
                 "workspacePath": ["type": "string", "description": "module_multi_channel 目录路径，可选；默认读取 HTools 已绑定或自动发现的工程目录"],
                 "channels": ["type": "string", "description": "逗号分隔的目标渠道列表（或传入字符串数组），可选；默认使用预设渠道列表"],
                 "modifyTags": ["type": "string", "description": "逗号分隔的 meta-data 标签列表（或传入字符串数组），可选；默认使用 APK 自动识别的标签"],
-                "outputDir": ["type": "string", "description": "渠道包输出目录，可选；默认输出到 APK 同级 <文件名>_channels 目录"]
+                "outputDir": ["type": "string", "description": "渠道包输出目录，可选；默认输出到 APK 同级 <去点文件名>_渠道包 目录"]
             ], "additionalProperties": false
         ]],
         ["name": "list_stetho_targets", "description": "列出已连接 Android 设备上运行且支持 Stetho 抓包的应用进程与 socket。", "inputSchema": deviceSchema],
@@ -549,8 +549,7 @@ enum HToolsMCP {
                !rawOutputDir.isEmpty {
                 outputDirURL = URL(fileURLWithPath: (rawOutputDir as NSString).expandingTildeInPath, isDirectory: true)
             } else {
-                let baseName = apkURL.deletingPathExtension().lastPathComponent
-                outputDirURL = apkURL.deletingLastPathComponent().appending(path: "\(baseName)_channels", directoryHint: .isDirectory)
+                outputDirURL = ChannelPackService.defaultOutputDirectory(for: apkURL)
             }
 
             let startClock = ContinuousClock.now
