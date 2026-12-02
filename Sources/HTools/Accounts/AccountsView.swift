@@ -4,11 +4,12 @@ import SwiftUI
 /// Google 账号页：管理 antigravity CLI（agy）的多个 Gemini 账号。
 ///
 /// 凭据存在登录钥匙串里且只有一格，所以“切号”就是把某个快照整份写回钥匙串。
-/// 切换是本地操作，不需要重新走浏览器登录。
+/// 配额通过官方 `agy usage --json` 查询并缓存在 `~/.agy/accounts/metadata.json`。
 struct AccountsView: View {
     @ObservedObject var store: AntigravityAccountStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pendingDeletion: AntigravityAccount?
+    @State private var showNotes = false
 
     private var statusBinding: Binding<String?> {
         Binding(get: { store.statusMessage }, set: { store.statusMessage = $0 })
@@ -33,38 +34,54 @@ struct AccountsView: View {
         store.busyAction == .saving
     }
 
+    private var isRefreshingCurrentQuota: Bool {
+        store.busyAction == .refreshingCurrentQuota
+    }
+
+    private var batchRefreshProgress: (current: Int, total: Int, accountName: String)? {
+        if case let .refreshingAllQuotas(current, total, name) = store.busyAction {
+            return (current, total, name)
+        }
+        return nil
+    }
+
+    private var recommendedTarget: AntigravityAccount? {
+        store.recommendedAccount()
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 currentCard
                 listCard
-                notesCard
+                notesDisclosure
             }
             .padding(20)
-            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: 780, alignment: .leading)
             .frame(maxWidth: .infinity)
             .adaptiveAnimation(Motion.standard, value: store.accounts, reduceMotion: reduceMotion)
             .adaptiveAnimation(Motion.standard, value: store.currentEmail, reduceMotion: reduceMotion)
+            .adaptiveAnimation(Motion.standard, value: store.currentQuota, reduceMotion: reduceMotion)
         }
         .navigationTitle("Google 账号")
         .navigationSubtitle(navigationSubtitle)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    Task { await store.refresh() }
+                    Task { await store.refresh(autoFetchQuota: true) }
                 } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
-                        .symbolEffect(.rotate, options: .repeating, isActive: store.isRefreshing)
+                        .symbolEffect(.rotate, options: .repeating, isActive: store.isRefreshing || isRefreshingCurrentQuota)
                 }
-                .disabled(store.isRefreshing)
-                .help("重新读取钥匙串中的登录状态")
+                .disabled(store.isRefreshing || store.isBusy)
+                .help("重新读取钥匙串状态并刷新当前账号配额")
                 .keyboardShortcut("r", modifiers: .command)
             }
         }
-        .task { await store.refresh() }
+        .task { await store.refresh(autoFetchQuota: true) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             guard !store.isBusy else { return }
-            Task { await store.refresh() }
+            store.refreshIfStale(autoFetchQuota: true)
         }
         .toast(statusBinding)
         .alert("操作失败", isPresented: errorBinding) {
@@ -86,71 +103,87 @@ struct AccountsView: View {
         }
     }
 
-    // MARK: - 当前登录账号
+    // MARK: - 当前账号概览
 
     private var currentCard: some View {
         Card(padding: 20) {
             if let email = store.currentEmail {
                 let isSaved = store.currentAccountName != nil
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .center, spacing: 14) {
-                        AccountAvatar(email: email, size: 44, showOnlineDot: true)
+                let needsRelogin = (store.currentExpiry.map { $0 < Date() } ?? false) && !store.currentHasRefreshToken
 
-                        VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 16) {
+                    // 头部：身份 + 主操作
+                    HStack(alignment: .center, spacing: 14) {
+                        AccountAvatar(email: email, size: 42, showOnlineDot: !needsRelogin)
+
+                        VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 8) {
-                                Text(email)
+                                Text(store.currentAccountName ?? email)
                                     .font(.system(.title3, design: .rounded).weight(.semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+
+                                if !isSaved {
+                                    StatusPill(text: "未保存快照", tint: .orange)
+                                }
+
+                                if store.runningAgySessionCount > 0 {
+                                    StatusPill(text: "\(store.runningAgySessionCount) 个运行中会话", tint: .blue)
+                                }
+                            }
+
+                            HStack(spacing: 6) {
+                                Text(email)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                     .textSelection(.enabled)
 
-                                if let name = store.currentAccountName {
-                                    StatusPill(text: "已保存 · \(name)", tint: .green)
-                                } else {
-                                    StatusPill(text: "未保存快照", tint: .orange)
+                                Button {
+                                    if Pasteboard.copy(email) {
+                                        store.statusMessage = "已复制邮箱"
+                                    }
+                                } label: {
+                                    Image(systemName: "doc.on.doc")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                        .frame(width: 20, height: 20)
+                                        .contentShape(Rectangle())
                                 }
+                                .buttonStyle(PressableButtonStyle())
+                                .help("复制当前邮箱")
                             }
-
-                            tokenStatusRow(expiry: store.currentExpiry, hasRefreshToken: store.currentHasRefreshToken)
                         }
 
                         Spacer(minLength: 12)
 
-                        HStack(spacing: 8) {
-                            Button {
-                                if Pasteboard.copy(email) {
-                                    store.statusMessage = "已复制邮箱"
-                                }
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 28, height: 28)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(PressableButtonStyle())
-                            .help("复制当前邮箱")
+                        saveCurrentButton(isSaved: isSaved)
+                    }
 
-                            saveCurrentButton(isSaved: isSaved)
+                    if needsRelogin {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.callout)
+                                .foregroundStyle(.orange)
+                            Text("当前凭据已过期且缺少续期令牌，请在终端运行 agy 重新登录。")
+                                .font(.callout)
+                                .foregroundStyle(.orange)
                         }
                     }
+
+                    // 配额核心区（无嵌套灰底盒，保持单一卡片层级）
+                    currentQuotaStrip
 
                     if !isSaved {
                         HStack(spacing: 6) {
                             Image(systemName: "sparkles")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
-                            Text("当前账号尚未存为快照，保存后可随时免浏览器一键切回（默认以邮箱前缀命名）。")
+                            Text("保存快照后可随时免浏览器一键切回，默认以邮箱前缀命名。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.orange.opacity(0.08))
-                        )
                     }
                 }
             } else {
@@ -158,7 +191,7 @@ struct AccountsView: View {
                     IconTile(
                         systemImage: "person.crop.circle.badge.questionmark",
                         tint: .secondary,
-                        size: 44,
+                        size: 42,
                         isActive: false
                     )
 
@@ -173,11 +206,125 @@ struct AccountsView: View {
                     Spacer(minLength: 12)
 
                     Button {
-                        Task { await store.refresh() }
+                        Task { await store.refresh(autoFetchQuota: true) }
                     } label: {
                         Label("刷新状态", systemImage: "arrow.clockwise")
                     }
                     .disabled(store.isRefreshing)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var currentQuotaStrip: some View {
+        if let quota = store.currentQuota {
+            VStack(alignment: .leading, spacing: 12) {
+                Divider()
+
+                HStack(alignment: .top, spacing: 20) {
+                    HeroQuotaColumn(
+                        title: "5 小时窗口",
+                        bucket: quota.fiveHour,
+                        reduceMotion: reduceMotion
+                    )
+
+                    Divider()
+                        .frame(height: 58)
+
+                    HeroQuotaColumn(
+                        title: "每周额度",
+                        bucket: quota.weekly,
+                        reduceMotion: reduceMotion
+                    )
+                }
+
+                HStack(spacing: 8) {
+                    Text("Gemini 配额 · \(quota.updatedText())")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+
+                    if let err = store.currentQuotaError {
+                        Text("·")
+                            .font(.caption)
+                            .foregroundStyle(.quaternary)
+                        Text("上次刷新失败：\(err)")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if store.isAgyAvailable {
+                        Button {
+                            Task { await store.refreshCurrentQuota(silent: false) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if isRefreshingCurrentQuota {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                    Text("查询中…")
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                    Text("检测配额")
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                        .disabled(store.isBusy)
+                        .help("调用 agy usage --json 更新当前账号的实时配额")
+                    }
+                }
+            }
+        } else if isRefreshingCurrentQuota {
+            VStack(alignment: .leading, spacing: 12) {
+                Divider()
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在查询当前账号的 Gemini 配额…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } else if let err = store.currentQuotaError {
+            VStack(alignment: .leading, spacing: 12) {
+                Divider()
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    Text("配额查询失败：\(err)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("重试") {
+                        Task { await store.refreshCurrentQuota(silent: false) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(store.isBusy)
+                }
+            }
+        } else if store.isAgyAvailable {
+            VStack(alignment: .leading, spacing: 12) {
+                Divider()
+                HStack {
+                    Text("尚未查询 Gemini 配额")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("立即查询") {
+                        Task { await store.refreshCurrentQuota(silent: false) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(store.isBusy)
                 }
             }
         }
@@ -203,6 +350,7 @@ struct AccountsView: View {
                 label
             }
             .buttonStyle(.bordered)
+            .controlSize(.regular)
             .disabled(store.isBusy)
             .help("用钥匙串中的最新凭据覆盖已有快照")
         } else {
@@ -212,77 +360,83 @@ struct AccountsView: View {
                 label
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
             .disabled(store.isBusy)
             .help("将当前账号保存为本机快照")
-        }
-    }
-
-    private func tokenStatusRow(expiry: Date?, hasRefreshToken: Bool) -> some View {
-        let isExpired = expiry.map { $0 < Date() } ?? false
-        let icon: String
-        let tint: Color
-        let text: String
-
-        if isExpired && !hasRefreshToken {
-            icon = "exclamationmark.triangle.fill"
-            tint = .orange
-            text = "凭据已过期且缺少续期令牌，请在 agy 中重新登录"
-        } else if isExpired {
-            icon = "checkmark.circle.fill"
-            tint = .green
-            text = "凭据有效 · 下次使用 agy 时自动续期"
-        } else if let expiry {
-            let formatted = expiry.formatted(date: .abbreviated, time: .shortened)
-            icon = "checkmark.circle.fill"
-            tint = .green
-            text = "凭据有效 · 短期令牌有效至 \(formatted)"
-        } else {
-            icon = "checkmark.circle.fill"
-            tint = hasRefreshToken ? .green : .secondary
-            text = hasRefreshToken ? "凭据有效（支持自动续期）" : "凭据有效期未知"
-        }
-
-        return HStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.caption)
-                .foregroundStyle(tint)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(isExpired && !hasRefreshToken ? .orange : .secondary)
-                .lineLimit(1)
         }
     }
 
     // MARK: - 已保存账号
 
     private var listCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 12) {
-                CardHeader("已保存账号", systemImage: "person.2.badge.gearshape") {
-                    HStack(spacing: 10) {
-                        if !store.accounts.isEmpty {
-                            Text("\(store.accounts.count) 个")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(Color.secondary.opacity(0.12)))
-                        }
-
-                        if FileManager.default.fileExists(atPath: AntigravityAccountStore.storeURL.path) {
-                            Button {
-                                NSWorkspace.shared.open(AntigravityAccountStore.storeURL)
-                            } label: {
-                                Label("打开目录", systemImage: "folder")
-                                    .font(.caption)
+        Card(padding: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                // 顶部标题与批量操作
+                HStack(alignment: .center, spacing: 10) {
+                    CardHeader("已保存账号", systemImage: "person.2") {
+                        HStack(spacing: 8) {
+                            if !store.accounts.isEmpty {
+                                Text("\(store.accounts.count)")
+                                    .font(.caption.weight(.medium))
                                     .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.secondary.opacity(0.12)))
                             }
-                            .buttonStyle(PressableButtonStyle())
-                            .help("在 Finder 中打开 ~/.agy/accounts")
+
+                            if store.isAgyAvailable && !store.accounts.isEmpty {
+                                Button {
+                                    Task { await store.refreshAllQuotas() }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if let progress = batchRefreshProgress {
+                                            ProgressView()
+                                                .controlSize(.mini)
+                                            Text("查询 \(progress.current)/\(progress.total) · \(progress.accountName)")
+                                                .monospacedDigit()
+                                        } else {
+                                            Image(systemName: "arrow.triangle.2.circlepath")
+                                            Text("刷新全部配额")
+                                        }
+                                    }
+                                    .font(.caption.weight(.medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(store.isBusy)
+                                .keyboardShortcut("r", modifiers: [.command, .shift])
+                                .help("依次查询全部账号的 5h / 7d 配额并续期令牌，结束后自动恢复原账号（⇧⌘R）")
+                            }
+
+                            if FileManager.default.fileExists(atPath: AntigravityAccountStore.storeURL.path) {
+                                Button {
+                                    NSWorkspace.shared.open(AntigravityAccountStore.storeURL)
+                                } label: {
+                                    Image(systemName: "folder")
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 26, height: 26)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(PressableButtonStyle())
+                                .help("在 Finder 中打开 ~/.agy/accounts")
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+
+                // 智能选号条（直接融入卡片，不加嵌套灰盒）
+                if store.accounts.count >= 2 {
+                    Divider()
+                    smartSwitchStrip
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                }
+
+                Divider()
 
                 if store.accounts.isEmpty {
                     VStack(spacing: 8) {
@@ -297,15 +451,19 @@ struct AccountsView: View {
                             .foregroundStyle(.tertiary)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 22)
+                    .padding(.vertical, 28)
+                    .padding(.horizontal, 16)
                 } else {
-                    VStack(spacing: 8) {
-                        ForEach(store.accounts) { account in
+                    VStack(spacing: 2) {
+                        ForEach(Array(store.accounts.enumerated()), id: \.element.id) { index, account in
                             AccountRow(
                                 account: account,
                                 isCurrent: account.email == store.currentEmail,
+                                isRecommended: recommendedTarget?.id == account.id,
                                 isSwitching: store.busyAction == .switching(account.name),
+                                isProbingQuota: batchRefreshProgress?.accountName == account.name,
                                 isBusy: store.isBusy,
+                                reduceMotion: reduceMotion,
                                 onSwitch: { Task { await store.switchAccount(to: account.name) } },
                                 onCopyEmail: {
                                     if Pasteboard.copy(account.email) {
@@ -314,26 +472,95 @@ struct AccountsView: View {
                                 },
                                 onDelete: { pendingDeletion = account }
                             )
+
+                            if index < store.accounts.count - 1 {
+                                Divider()
+                                    .padding(.leading, 56)
+                                    .padding(.trailing, 12)
+                                    .opacity(0.6)
+                            }
                         }
                     }
+                    .padding(6)
                 }
             }
         }
     }
 
-    // MARK: - 使用说明
+    private var smartSwitchStrip: some View {
+        HStack(spacing: 10) {
+            Menu {
+                ForEach(SmartPickStrategy.allCases) { strategy in
+                    Button {
+                        store.smartStrategy = strategy
+                    } label: {
+                        Label(strategy.title, systemImage: strategy.systemImage)
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: store.smartStrategy.systemImage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("策略：\(store.smartStrategy.title)")
+                        .font(.caption.weight(.medium))
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(store.smartStrategy.summary)
 
-    private var notesCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 12) {
-                CardHeader("使用说明", systemImage: "info.circle")
+            Spacer(minLength: 8)
 
+            Button {
+                Task { await store.switchToNext() }
+            } label: {
+                Label("轮下一个", systemImage: "forward.end")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(store.isBusy)
+            .help("按列表顺序轮换到下一个账号（对应 agy-acct next）")
+
+            Button {
+                Task { await store.smartSwitch() }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                        .font(.caption2.weight(.semibold))
+                    if let target = recommendedTarget {
+                        Text("智能切到 \(target.name)")
+                    } else {
+                        Text("智能切换")
+                    }
+                }
+                .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(store.isBusy || recommendedTarget == nil)
+            .help(store.smartStrategy.summary)
+        }
+    }
+
+    // MARK: - 折叠式使用说明（默认收起，不喧宾夺主）
+
+    private var notesDisclosure: some View {
+        Card(padding: 14) {
+            DisclosureGroup(isExpanded: $showNotes) {
                 VStack(alignment: .leading, spacing: 10) {
                     noteItem(
                         icon: "key.fill",
                         tint: .blue,
-                        title: "本地钥匙串切换",
-                        detail: "直接写入 macOS 登录钥匙串，无需经过浏览器。首次操作若系统询问 security 访问权限，选择「始终允许」后不再提示。"
+                        title: "零代理本地安全切号",
+                        detail: "通过 security -i 管道写入 macOS 登录钥匙串，凭据不经过命令行参数；首次授权选「始终允许」后不再弹窗。"
+                    )
+                    noteItem(
+                        icon: "gauge.with.dots.needle.67percent",
+                        tint: .green,
+                        title: "官方配额查询与自动续期",
+                        detail: "调用官方 agy usage --json 获取 Gemini 的 5 小时与每周双窗口余量；「刷新全部配额」会顺手回写续期后的令牌并自动恢复原当前账号。"
                     )
                     noteItem(
                         icon: "arrow.clockwise.circle",
@@ -344,9 +571,19 @@ struct AccountsView: View {
                     noteItem(
                         icon: "terminal",
                         tint: .teal,
-                        title: "与命令行互通",
-                        detail: "快照存放于 ~/.agy/accounts，与命令行工具 agy-acct 共用；同一邮箱再次保存会自动更新已有快照。"
+                        title: "与命令行 agy-acct 互通",
+                        detail: "凭据快照仍存于 ~/.agy/accounts/*.kc，配额缓存单独存于同目录 metadata.json，两边完全兼容。"
                     )
+                }
+                .padding(.top, 10)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(.secondary)
+                        .imageScale(.small)
+                    Text("使用说明")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -354,10 +591,10 @@ struct AccountsView: View {
 
     private func noteItem(icon: String, tint: Color, title: String, detail: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            IconTile(systemImage: icon, tint: tint, size: 26)
+            IconTile(systemImage: icon, tint: tint, size: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.callout.weight(.medium))
+                    .font(.caption.weight(.semibold))
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -367,13 +604,16 @@ struct AccountsView: View {
     }
 }
 
-// MARK: - 账号行
+// MARK: - 账号行（分组列表风格 + 垂直对齐的配额条）
 
 private struct AccountRow: View {
     let account: AntigravityAccount
     let isCurrent: Bool
+    let isRecommended: Bool
     let isSwitching: Bool
+    let isProbingQuota: Bool
     let isBusy: Bool
+    let reduceMotion: Bool
     let onSwitch: () -> Void
     let onCopyEmail: () -> Void
     let onDelete: () -> Void
@@ -381,123 +621,261 @@ private struct AccountRow: View {
     @State private var isHovered = false
     @State private var isTrashHovered = false
 
-    private var expirySummary: String {
+    private var subtitleText: String {
         if account.needsRelogin {
             return "凭据已过期，需重新登录"
         }
-        if account.isExpired {
-            return "待自动续期"
+        if let err = account.lastError, account.quota == nil {
+            return err
         }
-        guard let expiry = account.expiry else {
-            return account.hasRefreshToken ? "可自动续期" : "有效期未知"
-        }
-        return "有效至 \(expiry.formatted(date: .abbreviated, time: .shortened))"
+        return account.email
+    }
+
+    private var subtitleIsWarning: Bool {
+        account.needsRelogin || (account.lastError != nil && account.quota == nil)
     }
 
     var body: some View {
         HStack(spacing: 12) {
-            AccountAvatar(email: account.email, size: 34, showOnlineDot: false)
+            AccountAvatar(email: account.email, size: 32, showOnlineDot: isCurrent)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(account.name)
-                    .font(.callout.weight(.semibold))
-                    .lineLimit(1)
-
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(account.email)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(account.name)
+                        .font(.callout.weight(.semibold))
                         .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
 
-                    Text("·")
-                        .font(.caption)
-                        .foregroundStyle(.quaternary)
-
-                    Text(expirySummary)
-                        .font(.caption)
-                        .foregroundStyle(account.needsRelogin ? Color.orange : Color.secondary.opacity(0.75))
-                        .lineLimit(1)
+                    if isRecommended && !isCurrent {
+                        StatusPill(text: "推荐", tint: .accentColor)
+                    }
                 }
+
+                Text(subtitleText)
+                    .font(.caption)
+                    .foregroundStyle(subtitleIsWarning ? Color.orange : Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
             }
+            .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
 
-            Spacer(minLength: 10)
+            // 固定宽度对齐区：所有账号的 5h / 7d 配额条垂直齐平，一眼扫清
+            quotaColumn
+                .frame(width: 170, alignment: .trailing)
 
-            HStack(spacing: 6) {
+            // 操作区：悬停时淡入次要图标，空闲态保持克制干净
+            HStack(spacing: 4) {
                 Button(action: onCopyEmail) {
                     Image(systemName: "doc.on.doc")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableButtonStyle())
                 .opacity(isHovered ? 1 : 0)
                 .help("复制邮箱")
 
-                if isCurrent {
-                    Label("使用中", systemImage: "checkmark.circle.fill")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(Color.green.opacity(0.12)))
-                } else {
-                    Button(action: onSwitch) {
-                        HStack(spacing: 5) {
-                            if isSwitching {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text("切换中")
-                            } else {
-                                Image(systemName: "arrow.left.arrow.right")
-                                    .font(.caption2.weight(.semibold))
-                                Text("切换")
-                            }
-                        }
-                        .frame(minWidth: 56)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isBusy)
-                }
-
                 Button(action: onDelete) {
                     Image(systemName: "trash")
                         .font(.caption)
                         .foregroundStyle(isTrashHovered ? .red : .secondary)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableButtonStyle())
                 .onHover { isTrashHovered = $0 }
+                .opacity(isHovered ? 1 : 0)
                 .disabled(isBusy)
                 .help("删除快照")
+
+                if isCurrent {
+                    Label("使用中", systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.green)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.green.opacity(0.12)))
+                        .frame(minWidth: 68, alignment: .trailing)
+                } else {
+                    Button(action: onSwitch) {
+                        HStack(spacing: 4) {
+                            if isSwitching {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text("切换中")
+                            } else {
+                                Text("切换")
+                            }
+                        }
+                        .frame(minWidth: 52)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isBusy)
+                    .frame(minWidth: 68, alignment: .trailing)
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
         .background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(
                     isCurrent
                         ? Color.accentColor.opacity(0.08)
-                        : Color.secondary.opacity(isHovered ? 0.09 : 0.04)
+                        : (isHovered ? Color.primary.opacity(0.04) : Color.clear)
                 )
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(
-                    isCurrent
-                        ? Color.accentColor.opacity(0.32)
-                        : Color(nsColor: .separatorColor).opacity(isHovered ? 0.45 : 0.2),
-                    lineWidth: 0.5
-                )
-        }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onHover { isHovered = $0 }
-        .animation(Motion.snappy, value: isHovered)
-        .animation(Motion.snappy, value: isCurrent)
+        .adaptiveAnimation(Motion.snappy, value: isHovered, reduceMotion: reduceMotion)
+        .adaptiveAnimation(Motion.snappy, value: isCurrent, reduceMotion: reduceMotion)
+    }
+
+    @ViewBuilder
+    private var quotaColumn: some View {
+        if isProbingQuota {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("查询配额中…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } else if let quota = account.quota {
+            VStack(alignment: .trailing, spacing: 4) {
+                AlignedQuotaMeter(label: "5h", bucket: quota.fiveHour, reduceMotion: reduceMotion)
+                AlignedQuotaMeter(label: "7d", bucket: quota.weekly, reduceMotion: reduceMotion)
+            }
+            .help(quotaTooltip(for: quota))
+        } else {
+            Text("未查询配额")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    private func quotaTooltip(for quota: AccountQuotaSnapshot) -> String {
+        var lines: [String] = []
+        if let f = quota.fiveHour {
+            let reset = f.resetCountdownText() ?? "当前满额"
+            lines.append("5 小时窗口：\(f.percentage)%（\(reset)）")
+        }
+        if let w = quota.weekly {
+            let reset = w.resetCountdownText() ?? "当前满额"
+            lines.append("每周额度：\(w.percentage)%（\(reset)）")
+        }
+        lines.append(quota.updatedText())
+        return lines.joined(separator: "\n")
+    }
+}
+
+// MARK: - 配额视觉组件
+
+enum QuotaTint {
+    static func color(for percentage: Int) -> Color {
+        if percentage <= 15 { return .red }
+        if percentage <= 45 { return .orange }
+        return .green
+    }
+}
+
+/// 当前账号卡片内的主视觉配额列（BigNumber + 进度条 + 重置倒计时）。
+private struct HeroQuotaColumn: View {
+    let title: String
+    let bucket: QuotaBucket?
+    let reduceMotion: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Text(bucket?.resetCountdownText() ?? (bucket != nil ? "当前满额" : "暂无数据"))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+
+            if let bucket {
+                BigNumber(text: "\(bucket.percentage)", unit: "%", size: 28)
+            } else {
+                BigNumber(text: "--", unit: "%", size: 28)
+                    .foregroundStyle(.tertiary)
+            }
+
+            QuotaBar(
+                fraction: bucket?.remainingFraction ?? 0,
+                tint: bucket.map { QuotaTint.color(for: $0.percentage) } ?? .secondary,
+                height: 6,
+                reduceMotion: reduceMotion
+            )
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 列表行内的定宽对齐迷你配额条。
+struct AlignedQuotaMeter: View {
+    let label: String
+    let bucket: QuotaBucket?
+    var barWidth: CGFloat = 76
+    var reduceMotion = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.tertiary)
+                .frame(width: 18, alignment: .leading)
+
+            QuotaBar(
+                fraction: bucket?.remainingFraction ?? 0,
+                tint: bucket.map { QuotaTint.color(for: $0.percentage) } ?? .secondary,
+                height: 5,
+                reduceMotion: reduceMotion
+            )
+            .frame(width: barWidth)
+
+            if let bucket {
+                Text("\(bucket.percentage)%")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(QuotaTint.color(for: bucket.percentage))
+                    .monospacedDigit()
+                    .frame(width: 34, alignment: .trailing)
+            } else {
+                Text("--")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 34, alignment: .trailing)
+            }
+        }
+    }
+}
+
+struct QuotaBar: View {
+    let fraction: Double
+    let tint: Color
+    var height: CGFloat = 5
+    var reduceMotion = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            let clamped = min(max(fraction, 0), 1)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.secondary.opacity(0.14))
+                Capsule()
+                    .fill(tint)
+                    .frame(width: clamped > 0 ? max(height, proxy.size.width * clamped) : 0)
+                    .adaptiveAnimation(Motion.standard, value: clamped, reduceMotion: reduceMotion)
+            }
+        }
+        .frame(height: height)
     }
 }
 
@@ -516,8 +894,7 @@ private struct AccountAvatar: View {
     }
 
     private var initial: String {
-        let first = email.first.map { String($0).uppercased() } ?? "G"
-        return first
+        email.first.map { String($0).uppercased() } ?? "G"
     }
 
     var body: some View {
@@ -534,7 +911,7 @@ private struct AccountAvatar: View {
             if showOnlineDot {
                 Circle()
                     .fill(.green)
-                    .frame(width: 11, height: 11)
+                    .frame(width: 10, height: 10)
                     .overlay {
                         Circle()
                             .stroke(Color(nsColor: .controlBackgroundColor), lineWidth: 2)

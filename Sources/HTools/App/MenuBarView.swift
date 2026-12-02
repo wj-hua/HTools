@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 菜单栏弹出面板：今日 Token 消耗、待办任务，以及打开主窗口。
+/// 菜单栏弹出面板：今日 Token 消耗、Google 账号快切、待办任务，以及打开主窗口。
 struct MenuBarView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.openWindow) private var openWindow
@@ -9,6 +9,11 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             MenuBarTokenSection(store: model.usageStore) { open(.tokens) }
+                .padding(14)
+
+            Divider()
+
+            MenuBarAccountSection(store: model.antigravityAccounts) { open(.accounts) }
                 .padding(14)
 
             Divider()
@@ -30,7 +35,10 @@ struct MenuBarView: View {
             .padding(.vertical, 10)
         }
         .frame(width: 320)
-        .onAppear { model.usageStore.refreshIfStale() }
+        .onAppear {
+            model.usageStore.refreshIfStale()
+            model.antigravityAccounts.refreshIfStale(autoFetchQuota: true)
+        }
     }
 
     /// 打开主窗口，可选地切换到指定页面。
@@ -74,6 +82,141 @@ private struct MenuBarTokenSection: View {
                 MetricCell(label: "本月", value: TokenFormat.string(store.currentBucket(for: .month).combinedTotal), tint: .teal)
             }
         }
+    }
+}
+
+// MARK: - Google 账号快切
+
+private struct MenuBarAccountSection: View {
+    @ObservedObject var store: AntigravityAccountStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let onOpen: () -> Void
+
+    private var subtitle: String {
+        if case let .switching(name) = store.busyAction {
+            return "正在切到 \(name)…"
+        }
+        if store.busyAction == .refreshingCurrentQuota {
+            return "查询配额…"
+        }
+        if let name = store.currentAccountName {
+            return name
+        }
+        return store.currentEmail == nil ? "未登录" : "未保存"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("Google 账号", subtitle: subtitle, action: onOpen)
+
+            if let email = store.currentEmail {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(.green)
+                        .frame(width: 6, height: 6)
+                    Text(email)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                if let quota = store.currentQuota {
+                    HStack(spacing: 12) {
+                        menuQuotaBar(label: "5h", bucket: quota.fiveHour)
+                        menuQuotaBar(label: "7d", bucket: quota.weekly)
+                    }
+                }
+
+                if store.accounts.count >= 2 {
+                    HStack(spacing: 6) {
+                        Menu {
+                            ForEach(store.accounts) { account in
+                                let isCurrent = account.email == store.currentEmail
+                                Button {
+                                    guard !isCurrent else { return }
+                                    Task { await store.switchAccount(to: account.name) }
+                                } label: {
+                                    Text(menuLabel(for: account, isCurrent: isCurrent))
+                                }
+                                .disabled(isCurrent || store.isBusy)
+                            }
+                        } label: {
+                            Label("切换账号", systemImage: "arrow.left.arrow.right")
+                                .font(.caption.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .menuStyle(.borderedButton)
+                        .controlSize(.small)
+                        .disabled(store.isBusy)
+
+                        if let best = store.recommendedAccount() {
+                            Button {
+                                Task { await store.smartSwitch() }
+                            } label: {
+                                Label("切到 \(best.name)", systemImage: "sparkles")
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(store.isBusy)
+                            .help("按「\(store.smartStrategy.title)」策略切换到推荐账号")
+                        }
+                    }
+                }
+            } else {
+                Label("尚未检测到 agy 登录凭据", systemImage: "person.crop.circle.badge.questionmark")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let error = store.errorMessage {
+                Text(error)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    private func menuQuotaBar(label: String, bucket: QuotaBucket?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(label)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let bucket {
+                    Text("\(bucket.percentage)%")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(QuotaTint.color(for: bucket.percentage))
+                        .monospacedDigit()
+                } else {
+                    Text("--")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            QuotaBar(
+                fraction: bucket?.remainingFraction ?? 0,
+                tint: bucket.map { QuotaTint.color(for: $0.percentage) } ?? .secondary,
+                height: 4,
+                reduceMotion: reduceMotion
+            )
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func menuLabel(for account: AntigravityAccount, isCurrent: Bool) -> String {
+        var parts = [account.name]
+        if let pct = account.effectivePercentage {
+            parts.append("\(pct)%")
+        }
+        if isCurrent {
+            parts.append("使用中")
+        }
+        return parts.joined(separator: " · ")
     }
 }
 

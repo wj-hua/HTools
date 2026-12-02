@@ -44,12 +44,14 @@ enum CommandRunner {
         arguments: [String],
         currentDirectory: URL? = nil,
         environment: [String: String]? = nil,
+        standardInput: Data? = nil,
         timeout: Duration = defaultTimeout
     ) async -> CommandResult {
         await Task.detached(priority: .userInitiated) {
             let process = Process()
             let stdout = Pipe()
             let stderr = Pipe()
+            let stdinPipe = standardInput.map { _ in Pipe() }
 
             process.executableURL = executable
             process.arguments = arguments
@@ -57,7 +59,7 @@ enum CommandRunner {
                 process.currentDirectoryURL = currentDirectory
             }
             // Device commands are non-interactive and must not consume the MCP transport.
-            process.standardInput = FileHandle.nullDevice
+            process.standardInput = stdinPipe ?? FileHandle.nullDevice
             process.standardOutput = stdout
             process.standardError = stderr
             if let environment {
@@ -66,6 +68,10 @@ enum CommandRunner {
 
             do {
                 try process.run()
+                if let stdinPipe, let standardInput {
+                    try? stdinPipe.fileHandleForWriting.write(contentsOf: standardInput)
+                    try? stdinPipe.fileHandleForWriting.close()
+                }
                 let start = ContinuousClock.now
                 let watchdog = DispatchWorkItem {
                     guard process.isRunning else { return }
