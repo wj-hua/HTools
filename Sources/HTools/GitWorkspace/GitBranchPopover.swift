@@ -45,14 +45,16 @@ struct GitBranchPopover: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, minHeight: 140)
+                .frame(maxWidth: .infinity)
+                .frame(height: 160)
             } else if filteredLocal.isEmpty && filteredRemote.isEmpty {
                 VStack(spacing: 6) {
                     Text("未找到匹配的分支")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, minHeight: 140)
+                .frame(maxWidth: .infinity)
+                .frame(height: preferredListHeight)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
@@ -72,16 +74,33 @@ struct GitBranchPopover: View {
                     }
                     .padding(8)
                 }
-                .frame(maxHeight: 280)
+                .frame(height: preferredListHeight)
             }
 
             Divider()
             footer
         }
-        .frame(width: 310)
+        .frame(width: 460)
         .onAppear {
             store.loadBranches(for: repo, discoverRemoteHeads: false)
         }
+    }
+
+    private var preferredListHeight: CGFloat {
+        let localCount = branches.local.count
+        let remoteCount = branches.remote.count
+        guard localCount + remoteCount > 0 else { return 160 }
+
+        let sectionHeadersHeight: CGFloat =
+            (localCount > 0 ? 26 : 0)
+            + (remoteCount > 0 ? (localCount > 0 ? 34 : 26) : 0)
+        let allBranches = branches.local + branches.remote
+        let rowsHeight = allBranches.reduce(CGFloat(0)) { partial, branch in
+            let estimatedRow: CGFloat = branch.name.count > 38 ? 46 : 30
+            return partial + estimatedRow + 2
+        }
+        let total = rowsHeight + sectionHeadersHeight + 16
+        return min(max(total, 160), 440)
     }
 
     private var searchHeader: some View {
@@ -172,10 +191,12 @@ struct GitBranchPopover: View {
                 Text(branch.name)
                     .font(.callout)
                     .fontWeight(branch.isCurrent ? .semibold : .regular)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 8)
 
                 if branch.isRemoteOnlyFromLsRemote {
                     Text("按需拉取")
@@ -184,13 +205,16 @@ struct GitBranchPopover: View {
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(Color.orange.opacity(0.12), in: Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
                 } else if let date = branch.commitDateRelative {
                     Text(date)
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -200,6 +224,7 @@ struct GitBranchPopover: View {
             )
         }
         .buttonStyle(PressableButtonStyle(scale: 0.98))
+        .help(branch.name)
     }
 
     private var footer: some View {

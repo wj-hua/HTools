@@ -262,7 +262,7 @@ enum GitService {
         repoPath: String,
         discoverRemoteHeads: Bool = false
     ) async throws -> (local: [GitBranch], remote: [GitBranch]) {
-        let format = "%(HEAD)%x1f%(refname)%x1f%(refname:short)%x1f%(committerdate:relative)"
+        let format = "%(HEAD)%1f%(refname)%1f%(refname:short)%1f%(committerdate:relative)"
         let raw = try await runGit(
             repoPath: repoPath,
             arguments: ["for-each-ref", "--sort=-committerdate", "--format=\(format)", "refs/heads", "refs/remotes"],

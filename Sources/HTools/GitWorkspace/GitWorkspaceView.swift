@@ -324,7 +324,11 @@ struct GitWorkspaceView: View {
         return VStack(alignment: .leading, spacing: 10) {
             // 第一行：图标 + 仓库名 + 快捷 Pull + 更多菜单
             HStack(spacing: 10) {
-                IconTile(systemImage: repo.platform.systemImage, tint: repo.platform.tint, size: 32)
+                if let logoImage = repo.platform.logoImage {
+                    IconTile(image: logoImage, tint: repo.platform.tint, size: 32)
+                } else {
+                    IconTile(systemImage: repo.platform.systemImage, tint: repo.platform.tint, size: 32)
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {

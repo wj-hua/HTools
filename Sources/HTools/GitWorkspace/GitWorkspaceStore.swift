@@ -437,8 +437,15 @@ final class GitWorkspaceStore: ObservableObject {
 
         Task {
             defer {
-                if self.loadingBranchesRepoID == repo.id { self.loadingBranchesRepoID = nil }
-                if self.discoveringRemoteBranchesRepoID == repo.id { self.discoveringRemoteBranchesRepoID = nil }
+                if discoverRemoteHeads {
+                    if self.discoveringRemoteBranchesRepoID == repo.id {
+                        self.discoveringRemoteBranchesRepoID = nil
+                    }
+                } else {
+                    if self.loadingBranchesRepoID == repo.id {
+                        self.loadingBranchesRepoID = nil
+                    }
+                }
             }
             do {
                 let branches = try await GitService.listBranches(
