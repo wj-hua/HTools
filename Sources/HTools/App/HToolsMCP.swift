@@ -43,6 +43,17 @@ enum HToolsMCP {
                 "apiKey": ["type": "string", "description": "蒲公英 API Key。默认自动从 HTools 钥匙串读取，如未配置可在参数中传入"]
             ], "additionalProperties": false
         ]],
+        ["name": "build_channel_apks", "description": "基于 module_multi_channel 预设为 APK 并发生成并签名多渠道包。默认通过证书指纹自动匹配签名预设并识别 Manifest 渠道标签，不改写原工程 param.properties。", "inputSchema": [
+            "type": "object", "properties": [
+                "filePath": ["type": "string", "description": "源 APK 文件路径（绝对路径或带 ~ 路径）"],
+                "path": ["type": "string", "description": "filePath 的别名"],
+                "preset": ["type": "string", "description": "签名预设名（如 bontec 或 param_bontec），可选；省略时按 APK 证书指纹自动匹配"],
+                "workspacePath": ["type": "string", "description": "module_multi_channel 目录路径，可选；默认读取 HTools 已绑定或自动发现的工程目录"],
+                "channels": ["type": "string", "description": "逗号分隔的目标渠道列表（或传入字符串数组），可选；默认使用预设渠道列表"],
+                "modifyTags": ["type": "string", "description": "逗号分隔的 meta-data 标签列表（或传入字符串数组），可选；默认使用 APK 自动识别的标签"],
+                "outputDir": ["type": "string", "description": "渠道包输出目录，可选；默认输出到 APK 同级 <文件名>_channels 目录"]
+            ], "additionalProperties": false
+        ]],
         ["name": "list_stetho_targets", "description": "列出已连接 Android 设备上运行且支持 Stetho 抓包的应用进程与 socket。", "inputSchema": deviceSchema],
         ["name": "capture_stetho_requests", "description": "在指定时间内抓取 Android 设备上 Stetho 应用的网络请求（默认抓取 10 秒），直接返回抓到的请求及响应正文。适合单次即时抓包与接口分析。", "inputSchema": [
             "type": "object", "properties": [
@@ -491,6 +502,128 @@ enum HToolsMCP {
                 "updateDescription": finalBuild.localUpdateDescription as Any? ?? NSNull(),
                 "shareText": finalBuild.shareText
             ]
+        case "build_channel_apks":
+            try validate(arguments, allowed: ["filePath", "path", "preset", "workspacePath", "channels", "modifyTags", "outputDir"])
+            let rawPath = try (string(arguments, key: "filePath") ?? string(arguments, key: "path"))
+            guard let rawPath, !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw MCPError.message("缺少 filePath 参数（请提供源 APK 文件路径）")
+            }
+            let expandedPath = (rawPath as NSString).expandingTildeInPath
+            let apkURL = URL(fileURLWithPath: expandedPath)
+
+            let workspaceOverride = try string(arguments, key: "workspacePath")
+            guard let workspaceURL = ChannelPackService.resolveWorkspaceURL(overridePath: workspaceOverride) else {
+                throw MCPError.message(ChannelPackError.workspaceNotConfigured.localizedDescription)
+            }
+
+            let presets = try ChannelPackService.loadPresets(in: workspaceURL)
+            let metadata = try await ChannelPackService.inspectAPK(at: apkURL)
+
+            let requestedPreset = try string(arguments, key: "preset")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let preset: ChannelSigningPreset
+            var autoMatched = false
+            if let requestedPreset, !requestedPreset.isEmpty {
+                let normalized = requestedPreset.hasPrefix("param_") ? String(requestedPreset.dropFirst("param_".count)) : requestedPreset
+                guard let found = presets.first(where: {
+                    $0.id.caseInsensitiveCompare(requestedPreset) == .orderedSame
+                        || $0.name.caseInsensitiveCompare(normalized) == .orderedSame
+                }) else {
+                    let available = presets.map(\.name).joined(separator: ", ")
+                    throw MCPError.message("未找到签名预设「\(requestedPreset)」。可用预设：\(available)")
+                }
+                preset = found
+            } else if let matched = await ChannelPackService.matchPreset(for: metadata, presets: presets) {
+                preset = matched
+                autoMatched = true
+            } else {
+                throw MCPError.message("未能通过证书指纹自动匹配签名预设，请通过 preset 参数显式指定。")
+            }
+
+            let channels = try stringList(arguments, key: "channels")
+                ?? (preset.defaultChannels.isEmpty ? ChannelPackService.defaultChannels : preset.defaultChannels)
+            let modifyTags = try stringList(arguments, key: "modifyTags")
+                ?? (!metadata.channelTags.isEmpty ? metadata.channelTags : preset.modifyTags)
+
+            let outputDirURL: URL
+            if let rawOutputDir = try string(arguments, key: "outputDir")?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawOutputDir.isEmpty {
+                outputDirURL = URL(fileURLWithPath: (rawOutputDir as NSString).expandingTildeInPath, isDirectory: true)
+            } else {
+                let baseName = apkURL.deletingPathExtension().lastPathComponent
+                outputDirURL = apkURL.deletingLastPathComponent().appending(path: "\(baseName)_channels", directoryHint: .isDirectory)
+            }
+
+            let startClock = ContinuousClock.now
+            let items = try await ChannelPackService.buildChannels(
+                apkURL: apkURL,
+                workspaceURL: workspaceURL,
+                preset: preset,
+                channels: channels,
+                modifyTags: modifyTags,
+                outputDirectory: outputDirURL
+            ) { _, _ in }
+
+            let elapsed = ContinuousClock.now - startClock
+            let totalSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+
+            var succeededCount = 0
+            var failedCount = 0
+            let outputs: [[String: Any]] = items.map { item in
+                switch item.status {
+                case let .succeeded(outputURL, sizeBytes, duration):
+                    succeededCount += 1
+                    return [
+                        "channel": item.channel,
+                        "status": "succeeded",
+                        "outputPath": outputURL.path,
+                        "sizeBytes": sizeBytes,
+                        "durationSeconds": (duration * 100).rounded() / 100
+                    ]
+                case let .failed(message):
+                    failedCount += 1
+                    return [
+                        "channel": item.channel,
+                        "status": "failed",
+                        "error": message
+                    ]
+                case .pending, .running:
+                    failedCount += 1
+                    return [
+                        "channel": item.channel,
+                        "status": "incomplete"
+                    ]
+                }
+            }
+
+            ChannelPackStore.recordToHistory(ChannelPackRecord(
+                id: UUID(),
+                apkName: apkURL.lastPathComponent,
+                packageName: metadata.packageName,
+                versionName: metadata.versionName,
+                presetName: preset.name,
+                outputDirectoryPath: outputDirURL.path,
+                channels: channels,
+                succeededCount: succeededCount,
+                failedCount: failedCount,
+                durationSeconds: totalSeconds,
+                createdAt: Date()
+            ))
+
+            return [
+                "success": failedCount == 0,
+                "apkName": apkURL.lastPathComponent,
+                "packageName": metadata.packageName as Any? ?? NSNull(),
+                "versionName": metadata.versionName as Any? ?? NSNull(),
+                "preset": preset.name,
+                "autoMatched": autoMatched,
+                "keystore": preset.keystoreFileName,
+                "modifyTags": modifyTags,
+                "outputDirectory": outputDirURL.path,
+                "succeededCount": succeededCount,
+                "failedCount": failedCount,
+                "durationSeconds": (totalSeconds * 100).rounded() / 100,
+                "outputs": outputs
+            ]
         default: throw MCPError.message("未知工具：\(name)")
         }
     }
@@ -503,6 +636,19 @@ enum HToolsMCP {
         guard let value = arguments[key] else { return nil }
         guard let value = value as? String else { throw MCPError.message("\(key) 必须是字符串") }
         return value
+    }
+
+    private static func stringList(_ arguments: [String: Any], key: String) throws -> [String]? {
+        guard let value = arguments[key] else { return nil }
+        if let array = value as? [String] {
+            let cleaned = array.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return cleaned.isEmpty ? nil : cleaned
+        }
+        if let str = value as? String {
+            let cleaned = str.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return cleaned.isEmpty ? nil : cleaned
+        }
+        throw MCPError.message("\(key) 必须是字符串或字符串数组")
     }
 
     private static func int(_ arguments: [String: Any], key: String) throws -> Int? {

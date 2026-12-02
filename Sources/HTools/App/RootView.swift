@@ -1,3 +1,4 @@
+import FinderMenuKit
 import SwiftUI
 
 enum AppSection: String, CaseIterable, Identifiable {
@@ -14,6 +15,7 @@ enum AppSection: String, CaseIterable, Identifiable {
     case finderMenu
     case devices
     case cooler
+    case channelPack
     case distribution
     case sleep
 
@@ -34,6 +36,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .finderMenu: return "右键菜单"
         case .devices: return "手机调试"
         case .cooler: return "散热背夹"
+        case .channelPack: return "渠道打包"
         case .distribution: return "蒲公英分发"
         case .sleep: return "防止休眠"
         }
@@ -54,6 +57,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .finderMenu: return "cursorarrow.click.2"
         case .devices: return "iphone.gen3"
         case .cooler: return "fan"
+        case .channelPack: return "shippingbox"
         case .distribution: return "paperplane"
         case .sleep: return "moon.zzz"
         }
@@ -82,6 +86,13 @@ struct RootView: View {
         }
         .onAppear {
             model.openMainWindow = { openWindow(id: "main") }
+        }
+        .onOpenURL { url in
+            if let request = FinderMenuRequest(url: url), case .channelPack(let apkURL) = request {
+                model.openChannelPack(apkURL: apkURL)
+            } else if url.isFileURL && url.pathExtension.lowercased() == "apk" {
+                model.openChannelPack(apkURL: url)
+            }
         }
     }
 
@@ -114,6 +125,11 @@ struct RootView: View {
             DevicesView()
         case .cooler:
             CoolerView(cooler: model.cooler)
+        case .channelPack:
+            ChannelPackView(store: model.channelPacker) { apkURL in
+                model.pgyerUploader.fileURL = apkURL
+                selection = .distribution
+            }
         case .distribution:
             DistributionView(uploader: model.pgyerUploader)
         case .sleep:
@@ -151,6 +167,7 @@ private struct SidebarView: View {
             Section("移动设备") {
                 row(.devices, badge: devices.connectedCount)
                 row(.cooler)
+                row(.channelPack)
                 row(.distribution)
             }
         }

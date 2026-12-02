@@ -60,16 +60,32 @@ enum ToolLocator {
         locate(named: "git")
     }
 
-    static func apkInspector() ->(url: URL, kind: APKInspectorKind)? {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let sdkRoots = [
-            ProcessInfo.processInfo.environment["ANDROID_SDK_ROOT"],
-            ProcessInfo.processInfo.environment["ANDROID_HOME"],
-            "\(home)/Library/Android/sdk",
-            "\(home)/Android/Sdk"
-        ].compactMap { $0 }
+    static func sevenZip() -> URL? {
+        locate(named: "7zz") ?? locate(named: "7z")
+    }
 
-        for root in sdkRoots {
+    static func zipalign() -> URL? {
+        androidBuildTool(named: "zipalign") ?? locate(named: "zipalign")
+    }
+
+    static func apksigner() -> URL? {
+        androidBuildTool(named: "apksigner") ?? locate(named: "apksigner")
+    }
+
+    static func aapt2() -> URL? {
+        androidBuildTool(named: "aapt2") ?? androidBuildTool(named: "aapt") ?? locate(named: "aapt2") ?? locate(named: "aapt")
+    }
+
+    static func java() -> URL? {
+        jdkTool(named: "java") ?? locate(named: "java")
+    }
+
+    static func keytool() -> URL? {
+        jdkTool(named: "keytool") ?? locate(named: "keytool")
+    }
+
+    static func apkInspector() ->(url: URL, kind: APKInspectorKind)? {
+        for root in androidSDKRoots() {
             let analyzerPaths = [
                 "\(root)/cmdline-tools/latest/bin/apkanalyzer",
                 "\(root)/tools/bin/apkanalyzer"
@@ -83,12 +99,70 @@ enum ToolLocator {
                 at: buildTools,
                 includingPropertiesForKeys: nil
             ) {
-                for version in versions.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
+                for version in versions.sorted(by: { $0.lastPathComponent.compare($1.lastPathComponent, options: .numeric) == .orderedDescending }) {
                     for tool in ["aapt2", "aapt"] {
                         let candidate = version.appendingPathComponent(tool).path
                         if isExecutable(candidate) {
                             return (URL(fileURLWithPath: candidate), .aapt)
                         }
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func androidSDKRoots() -> [String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return [
+            ProcessInfo.processInfo.environment["ANDROID_SDK_ROOT"],
+            ProcessInfo.processInfo.environment["ANDROID_HOME"],
+            "\(home)/Library/Android/sdk",
+            "\(home)/Android/Sdk"
+        ].compactMap { $0 }
+    }
+
+    private static func androidBuildTool(named name: String) -> URL? {
+        for root in androidSDKRoots() {
+            let buildTools = URL(fileURLWithPath: root).appendingPathComponent("build-tools")
+            guard let versions = try? FileManager.default.contentsOfDirectory(
+                at: buildTools,
+                includingPropertiesForKeys: nil
+            ) else { continue }
+            for version in versions.sorted(by: { $0.lastPathComponent.compare($1.lastPathComponent, options: .numeric) == .orderedDescending }) {
+                let candidate = version.appendingPathComponent(name).path
+                if isExecutable(candidate) {
+                    return URL(fileURLWithPath: candidate)
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func jdkTool(named name: String) -> URL? {
+        let env = ProcessInfo.processInfo.environment
+        if let javaHome = env["JAVA_HOME"], !javaHome.isEmpty {
+            let candidate = "\(javaHome)/bin/\(name)"
+            if isExecutable(candidate) {
+                return URL(fileURLWithPath: candidate)
+            }
+        }
+        let jvmDir = "/Library/Java/JavaVirtualMachines"
+        if let jvms = try? FileManager.default.contentsOfDirectory(atPath: jvmDir) {
+            for jvm in jvms.sorted(by: { $0.compare($1, options: .numeric) == .orderedDescending }) {
+                let candidate = "\(jvmDir)/\(jvm)/Contents/Home/bin/\(name)"
+                if isExecutable(candidate) {
+                    return URL(fileURLWithPath: candidate)
+                }
+            }
+        }
+        let homebrewRoots = ["/opt/homebrew/opt", "/usr/local/opt"]
+        for optDir in homebrewRoots {
+            if let entries = try? FileManager.default.contentsOfDirectory(atPath: optDir) {
+                for entry in entries.filter({ $0.hasPrefix("openjdk") }).sorted(by: >) {
+                    let candidate = "\(optDir)/\(entry)/bin/\(name)"
+                    if isExecutable(candidate) {
+                        return URL(fileURLWithPath: candidate)
                     }
                 }
             }

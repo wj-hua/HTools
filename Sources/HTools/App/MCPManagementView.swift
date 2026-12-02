@@ -118,6 +118,16 @@ private struct ToolMeta {
                 returnType: "JSON 构建信息",
                 paramSummary: "filePath (必填), updateDescription, installType, password, apiKey"
             )
+        case "build_channel_apks":
+            return ToolMeta(
+                name: name,
+                displayName: "APK 多渠道打包",
+                category: "应用分发",
+                icon: "shippingbox",
+                tint: .green,
+                returnType: "JSON 渠道产物列表",
+                paramSummary: "filePath (必填), preset, workspacePath, channels, modifyTags, outputDir"
+            )
         case "list_stetho_targets":
             return ToolMeta(
                 name: name,

@@ -19,6 +19,7 @@ struct FinderMenuView: View {
                         CardHeader("右键菜单", systemImage: "cursorarrow.click.2")
                         Toggle("新建文件", isOn: $config.showNewFile)
                         Toggle("拷贝路径", isOn: $config.showCopyPath)
+                        Toggle("APK 输出渠道包", isOn: $config.showChannelPack)
                     }
                 }
 

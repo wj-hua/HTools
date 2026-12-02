@@ -17,6 +17,7 @@ public struct FinderMenuConfig: Codable, Equatable {
 
     public var showNewFile = true
     public var showCopyPath = true
+    public var showChannelPack = true
     /// 勾选的“在 X 打开”目标标识。
     public var openApps: Set<String> = ["com.apple.Terminal", "com.sublimetext.4", "abnerworks.Typora", "com.mino.hcode", "com.mino.hcode.local"]
     /// 旧配置首次读取时启用 HCode；保存后仍可在设置中关闭。
@@ -26,6 +27,20 @@ public struct FinderMenuConfig: Codable, Equatable {
     public var templates: [Template] = [Template(name: "未命名", ext: "txt"), Template(name: "未命名", ext: "md")]
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        showNewFile = try c.decodeIfPresent(Bool.self, forKey: .showNewFile) ?? true
+        showCopyPath = try c.decodeIfPresent(Bool.self, forKey: .showCopyPath) ?? true
+        showChannelPack = try c.decodeIfPresent(Bool.self, forKey: .showChannelPack) ?? true
+        openApps = try c.decodeIfPresent(Set<String>.self, forKey: .openApps)
+            ?? ["com.apple.Terminal", "com.sublimetext.4", "abnerworks.Typora", "com.mino.hcode", "com.mino.hcode.local"]
+        hcodeDefaultAdded = try c.decodeIfPresent(Bool.self, forKey: .hcodeDefaultAdded)
+        localHcodeDefaultAdded = try c.decodeIfPresent(Bool.self, forKey: .localHcodeDefaultAdded)
+        localHcodePath = try c.decodeIfPresent(String.self, forKey: .localHcodePath)
+        templates = try c.decodeIfPresent([Template].self, forKey: .templates)
+            ?? [Template(name: "未命名", ext: "txt"), Template(name: "未命名", ext: "md")]
+    }
 }
 
 /// 配置的读写。主 App 写入 `~/Library/Application Support/HTools/finder-menu.json`，

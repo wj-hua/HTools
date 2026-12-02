@@ -42,6 +42,7 @@ enum CommandRunner {
     static func run(
         executable: URL,
         arguments: [String],
+        currentDirectory: URL? = nil,
         environment: [String: String]? = nil,
         timeout: Duration = defaultTimeout
     ) async -> CommandResult {
@@ -52,6 +53,9 @@ enum CommandRunner {
 
             process.executableURL = executable
             process.arguments = arguments
+            if let currentDirectory {
+                process.currentDirectoryURL = currentDirectory
+            }
             // Device commands are non-interactive and must not consume the MCP transport.
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = stdout

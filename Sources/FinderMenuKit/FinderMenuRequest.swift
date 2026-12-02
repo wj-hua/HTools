@@ -7,12 +7,14 @@ import AppKit
 public enum FinderMenuRequest: Equatable {
     case newFile(directory: URL, template: FinderMenuConfig.Template)
     case openApp(bundleID: String, urls: [URL])
+    case channelPack(apkURL: URL)
 
     private static let scheme = "htools"
+    private static let mainAppScheme = "htools-app"
     private static let host = "finder"
 
     public init?(url: URL) {
-        guard url.scheme == Self.scheme, url.host() == Self.host,
+        guard (url.scheme == Self.scheme || url.scheme == Self.mainAppScheme), url.host() == Self.host,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else { return nil }
         let items = components.queryItems ?? []
@@ -28,6 +30,9 @@ public enum FinderMenuRequest: Equatable {
             guard let bundleID = value("app") else { return nil }
             let urls = items.filter { $0.name == "path" }.compactMap(\.value).map { URL(fileURLWithPath: $0) }
             self = .openApp(bundleID: bundleID, urls: urls)
+        case "/channel-pack":
+            guard let path = value("path") else { return nil }
+            self = .channelPack(apkURL: URL(fileURLWithPath: path))
         default:
             return nil
         }
@@ -50,6 +55,10 @@ public enum FinderMenuRequest: Equatable {
             components.path = "/open"
             components.queryItems = [URLQueryItem(name: "app", value: bundleID)]
                 + urls.map { URLQueryItem(name: "path", value: $0.path) }
+        case let .channelPack(apkURL):
+            components.scheme = Self.mainAppScheme
+            components.path = "/channel-pack"
+            components.queryItems = [URLQueryItem(name: "path", value: apkURL.path)]
         }
         return components.url
     }
@@ -88,6 +97,16 @@ public enum FinderMenuRequest: Equatable {
                 openURLs = targets
             }
             NSWorkspace.shared.open(openURLs, withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
+                completion()
+            }
+
+        case let .channelPack(apkURL):
+            if let mainAppURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.mino.htools"),
+               let requestURL = Self.channelPack(apkURL: apkURL).url {
+                NSWorkspace.shared.open([requestURL], withApplicationAt: mainAppURL, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
+                    completion()
+                }
+            } else {
                 completion()
             }
         }

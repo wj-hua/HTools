@@ -38,6 +38,12 @@ final class HToolsFinderSync: FIFinderSync {
             menu.addItem(item)
         }
 
+        if config.showChannelPack, Self.selectedAPKURL != nil {
+            let item = makeItem("用 HTools 输出渠道包", action: #selector(channelPackAPK(_:)))
+            item.image = NSImage(systemSymbolName: "shippingbox", accessibilityDescription: nil)
+            menu.addItem(item)
+        }
+
         for (index, app) in OpenWithApp.all.enumerated() where config.openApps.contains(app.bundleID) {
             guard let appURL = OpenWithApp.url(of: app) else { continue }
             let item = makeItem("在 \(app.name) 打开", action: #selector(openInApp(_:)), tag: index)
@@ -63,15 +69,28 @@ final class HToolsFinderSync: FIFinderSync {
         return selected.isEmpty ? [controller.targetedURL()].compactMap { $0 } : selected
     }
 
-    /// 扩展位于 HTools.app/Contents/PlugIns，助手位于 HTools.app/Contents/Library。
-    /// 直接指定助手打开请求，助手无界面，不会拉起主窗口。
+    private static var selectedAPKURL: URL? {
+        (FIFinderSyncController.default().selectedItemURLs() ?? [])
+            .first { $0.pathExtension.lowercased() == "apk" }
+    }
+
+    /// 扩展位于 HTools.app/Contents/PlugIns，助手位于 HTools.app/Contents/Library，主 App 位于上三级目录。
+    /// 普通文件操作交给助手（无界面）；渠道打包直接打开主 App。
     private static let helperURL = Bundle.main.bundleURL
         .deletingLastPathComponent().deletingLastPathComponent()
         .appending(path: "Library/HToolsFinderHelper.app")
 
+    private static let mainAppURL = Bundle.main.bundleURL
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
     private func send(_ request: FinderMenuRequest) {
         guard let url = request.url else { return }
         NSWorkspace.shared.open([url], withApplicationAt: Self.helperURL, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    private func sendToMainApp(_ request: FinderMenuRequest) {
+        guard let url = request.url else { return }
+        NSWorkspace.shared.open([url], withApplicationAt: Self.mainAppURL, configuration: NSWorkspace.OpenConfiguration())
     }
 
     @objc private func copyPath(_ sender: NSMenuItem) {
@@ -79,6 +98,11 @@ final class HToolsFinderSync: FIFinderSync {
         guard !paths.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
+    }
+
+    @objc private func channelPackAPK(_ sender: NSMenuItem) {
+        guard let apkURL = Self.selectedAPKURL else { return }
+        sendToMainApp(.channelPack(apkURL: apkURL))
     }
 
     @objc private func openInApp(_ sender: NSMenuItem) {

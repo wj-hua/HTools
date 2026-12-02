@@ -28,6 +28,7 @@ final class AppModel: ObservableObject {
     // 设备
     let devices = DeviceController()
     let pgyerUploader = PgyerUploader()
+    let channelPacker = ChannelPackStore()
     let cooler = CoolerController()
 
     // 截图与贴图
@@ -54,6 +55,17 @@ final class AppModel: ObservableObject {
         openMainWindow?()
         NSApp.activate()
         translator.recognize(image)
+    }
+
+    /// 渠道打包：切到渠道打包页并载入指定 APK。
+    func openChannelPack(apkURL: URL) {
+        UserDefaults.standard.set(AppSection.channelPack.rawValue, forKey: "selectedSection")
+        NSApp.unhide(nil)
+        openMainWindow?()
+        NSApp.activate()
+        if channelPacker.apkURL != apkURL {
+            channelPacker.selectAPK(apkURL)
+        }
     }
 
     func start() {
