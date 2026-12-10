@@ -9,6 +9,7 @@ struct AccountsView: View {
     @ObservedObject var store: AntigravityAccountStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pendingDeletion: AntigravityAccount?
+    @State private var isActionConfirmPresented = false
     @State private var showNotes = false
 
     private var statusBinding: Binding<String?> {
@@ -19,7 +20,22 @@ struct AccountsView: View {
         Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })
     }
 
+    private var actionConfirmBinding: Binding<Bool> {
+        Binding(
+            get: { isActionConfirmPresented && store.pendingConfirmation != nil },
+            set: { newValue in
+                isActionConfirmPresented = newValue
+                if !newValue {
+                    store.cancelPendingConfirmation()
+                }
+            }
+        )
+    }
+
     private var navigationSubtitle: String {
+        if store.busyAction == .terminatingAgyProcesses {
+            return "正在结束旧 agy 会话…"
+        }
         let countText = "共 \(store.accounts.count) 个快照"
         if let name = store.currentAccountName {
             return "当前使用 \(name) · \(countText)"
@@ -79,6 +95,16 @@ struct AccountsView: View {
             }
         }
         .task { await store.refresh(autoFetchQuota: true) }
+        .onAppear {
+            if store.pendingConfirmation != nil {
+                Task { @MainActor in
+                    isActionConfirmPresented = store.pendingConfirmation != nil
+                }
+            }
+        }
+        .onChange(of: store.pendingConfirmation) { _, newValue in
+            isActionConfirmPresented = newValue != nil
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             guard !store.isBusy else { return }
             store.refreshIfStale(autoFetchQuota: true)
@@ -88,6 +114,24 @@ struct AccountsView: View {
             Button("好", role: .cancel) {}
         } message: {
             Text(store.errorMessage ?? "")
+        }
+        .confirmationDialog(
+            store.pendingConfirmation?.title ?? "",
+            isPresented: actionConfirmBinding,
+            titleVisibility: .visible,
+            presenting: store.pendingConfirmation
+        ) { confirmation in
+            Button(confirmation.terminateAndContinueLabel, role: .destructive) {
+                Task { await store.execute(confirmation, terminateOldProcesses: true) }
+            }
+            Button("保留会话继续") {
+                Task { await store.execute(confirmation, terminateOldProcesses: false) }
+            }
+            Button("取消", role: .cancel) {
+                store.cancelPendingConfirmation()
+            }
+        } message: { confirmation in
+            Text(confirmation.message)
         }
         .confirmationDialog(
             "删除账号快照「\(pendingDeletion?.name ?? "")」？",
@@ -387,7 +431,7 @@ struct AccountsView: View {
 
                             if store.isAgyAvailable && !store.accounts.isEmpty {
                                 Button {
-                                    Task { await store.refreshAllQuotas() }
+                                    Task { _ = await store.requestRefreshAllQuotas() }
                                 } label: {
                                     HStack(spacing: 5) {
                                         if let progress = batchRefreshProgress {
@@ -461,10 +505,11 @@ struct AccountsView: View {
                                 isCurrent: account.email == store.currentEmail,
                                 isRecommended: recommendedTarget?.id == account.id,
                                 isSwitching: store.busyAction == .switching(account.name),
-                                isProbingQuota: batchRefreshProgress?.accountName == account.name,
+                                isProbingQuota: batchRefreshProgress?.accountName == account.name
+                                    || (isRefreshingCurrentQuota && account.email == store.currentEmail),
                                 isBusy: store.isBusy,
                                 reduceMotion: reduceMotion,
-                                onSwitch: { Task { await store.switchAccount(to: account.name) } },
+                                onSwitch: { Task { _ = await store.requestSwitchAccount(to: account.name) } },
                                 onCopyEmail: {
                                     if Pasteboard.copy(account.email) {
                                         store.statusMessage = "已复制邮箱"
@@ -513,7 +558,7 @@ struct AccountsView: View {
             Spacer(minLength: 8)
 
             Button {
-                Task { await store.switchToNext() }
+                Task { _ = await store.requestSwitchToNext() }
             } label: {
                 Label("轮下一个", systemImage: "forward.end")
                     .font(.caption.weight(.medium))
@@ -524,7 +569,7 @@ struct AccountsView: View {
             .help("按列表顺序轮换到下一个账号（对应 agy-acct next）")
 
             Button {
-                Task { await store.smartSwitch() }
+                Task { _ = await store.requestSmartSwitch() }
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "sparkles")
@@ -565,8 +610,8 @@ struct AccountsView: View {
                     noteItem(
                         icon: "arrow.clockwise.circle",
                         tint: .indigo,
-                        title: "重开会话生效",
-                        detail: "已打开的 agy 会话会在进程内缓存凭据，切号后新开一个会话即使用新账号。"
+                        title: "结束旧会话防止回写",
+                        detail: "已打开的 agy 会话会在进程内缓存凭据并每小时续期写回钥匙串；切号或刷新全部配额时如检测到旧进程，会弹窗提示一键结束。"
                     )
                     noteItem(
                         icon: "terminal",
@@ -621,20 +666,6 @@ private struct AccountRow: View {
     @State private var isHovered = false
     @State private var isTrashHovered = false
 
-    private var subtitleText: String {
-        if account.needsRelogin {
-            return "凭据已过期，需重新登录"
-        }
-        if let err = account.lastError, account.quota == nil {
-            return err
-        }
-        return account.email
-    }
-
-    private var subtitleIsWarning: Bool {
-        account.needsRelogin || (account.lastError != nil && account.quota == nil)
-    }
-
     var body: some View {
         HStack(spacing: 12) {
             AccountAvatar(email: account.email, size: 32, showOnlineDot: isCurrent)
@@ -650,9 +681,9 @@ private struct AccountRow: View {
                     }
                 }
 
-                Text(subtitleText)
+                Text(account.needsRelogin ? "凭据已过期，需重新登录" : account.email)
                     .font(.caption)
-                    .foregroundStyle(subtitleIsWarning ? Color.orange : Color.secondary)
+                    .foregroundStyle(account.needsRelogin ? Color.orange : Color.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
@@ -743,6 +774,19 @@ private struct AccountRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+        } else if let error = account.lastError {
+            let title = error.localizedCaseInsensitiveContains("not eligible for Antigravity")
+                ? "无 Antigravity 使用资格"
+                : "配额刷新失败"
+
+            Label {
+                Text(title)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            }
+            .font(.caption.weight(.medium))
+            .help(quotaFailureTooltip(error))
         } else if let quota = account.quota {
             VStack(alignment: .trailing, spacing: 4) {
                 AlignedQuotaMeter(label: "5h", bucket: quota.fiveHour, reduceMotion: reduceMotion)
@@ -756,15 +800,21 @@ private struct AccountRow: View {
         }
     }
 
-    private func quotaTooltip(for quota: AccountQuotaSnapshot) -> String {
+    private func quotaFailureTooltip(_ error: String) -> String {
+        guard let quota = account.quota else { return error }
+        return "\(error)\n\n上次成功查询的配额\n\(quotaTooltip(for: quota, showsReset: false))"
+    }
+
+    private func quotaTooltip(for quota: AccountQuotaSnapshot, showsReset: Bool = true) -> String {
         var lines: [String] = []
-        if let f = quota.fiveHour {
-            let reset = f.resetCountdownText() ?? "当前满额"
-            lines.append("5 小时窗口：\(f.percentage)%（\(reset)）")
-        }
-        if let w = quota.weekly {
-            let reset = w.resetCountdownText() ?? "当前满额"
-            lines.append("每周额度：\(w.percentage)%（\(reset)）")
+        for (title, bucket) in [("5 小时窗口", quota.fiveHour), ("每周额度", quota.weekly)] {
+            guard let bucket else { continue }
+            var line = "\(title)：\(bucket.percentage)%"
+            if showsReset {
+                let reset = bucket.resetCountdownText() ?? "当前满额"
+                line += "（\(reset)）"
+            }
+            lines.append(line)
         }
         lines.append(quota.updatedText())
         return lines.joined(separator: "\n")

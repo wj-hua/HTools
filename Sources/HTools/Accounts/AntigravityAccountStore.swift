@@ -4,9 +4,49 @@ import Foundation
 final class AntigravityAccountStore: ObservableObject {
     enum BusyAction: Equatable {
         case saving
+        case terminatingAgyProcesses
         case switching(String)
         case refreshingCurrentQuota
         case refreshingAllQuotas(current: Int, total: Int, accountName: String)
+    }
+
+    enum PendingActionKind: Equatable {
+        case switchAccount(name: String)
+        case refreshAllQuotas
+    }
+
+    struct PendingActionConfirmation: Identifiable, Equatable {
+        let id = UUID()
+        let action: PendingActionKind
+        let sessionCount: Int
+        let totalProcessCount: Int
+
+        private var processSummary: String {
+            if sessionCount > 0 {
+                return "\(sessionCount) 个运行中的 agy 会话"
+            }
+            return "\(totalProcessCount) 个运行中的 agy 进程"
+        }
+
+        var title: String {
+            "检测到 \(processSummary)"
+        }
+
+        var terminateAndContinueLabel: String {
+            switch action {
+            case .switchAccount: "结束旧会话并切换"
+            case .refreshAllQuotas: "结束旧会话并刷新"
+            }
+        }
+
+        var message: String {
+            switch action {
+            case .switchAccount(let name):
+                return "切换至「\(name)」前，建议先结束旧 agy 进程。旧进程每小时自动续期时会将原账号写回钥匙串，导致账号被意外切回。"
+            case .refreshAllQuotas:
+                return "刷新全部配额会依次将各账号临时写入钥匙串。建议先结束旧 agy 进程，避免续期或并发读取时互相覆盖账号。"
+            }
+        }
     }
 
     @Published private(set) var accounts: [AntigravityAccount] = []
@@ -17,10 +57,14 @@ final class AntigravityAccountStore: ObservableObject {
     @Published private(set) var currentQuotaError: String?
     @Published private(set) var runningAgySessionCount = 0
     @Published private(set) var busyAction: BusyAction?
+    @Published private(set) var pendingConfirmation: PendingActionConfirmation?
     @Published private(set) var isRefreshing = false
     @Published var smartStrategy: SmartPickStrategy = .maxQuota
     @Published var statusMessage: String?
     @Published var errorMessage: String?
+
+    /// 结束旧 agy 进程后的回调，用于同步刷新侧边栏进程监控角标。
+    var onAgyProcessesTerminated: (() -> Void)?
 
     var isBusy: Bool { busyAction != nil }
 
@@ -69,7 +113,7 @@ final class AntigravityAccountStore: ObservableObject {
     /// 供菜单栏与前台恢复调用：短时间内不重复扫钥匙串，需要时顺便静默刷新过期的当前账号配额。
     func refreshIfStale(autoFetchQuota: Bool = true) {
         if let last = lastStateRefreshAt, Date().timeIntervalSince(last) < 15, currentEmail != nil {
-            if autoFetchQuota, !isBusy, shouldAutoFetchCurrentQuota {
+            if autoFetchQuota, !isBusy, pendingConfirmation == nil, shouldAutoFetchCurrentQuota {
                 Task { await refreshCurrentQuota(silent: true) }
             }
             return
@@ -113,7 +157,7 @@ final class AntigravityAccountStore: ObservableObject {
         runningAgySessionCount = await Self.countRunningAgySessions()
         lastStateRefreshAt = Date()
 
-        if autoFetchQuota, !isBusy, shouldAutoFetchCurrentQuota {
+        if autoFetchQuota, !isBusy, pendingConfirmation == nil, shouldAutoFetchCurrentQuota {
             await refreshCurrentQuota(silent: true)
         }
     }
@@ -154,7 +198,120 @@ final class AntigravityAccountStore: ObservableObject {
         }
     }
 
-    func switchAccount(to name: String) async {
+    /// 请求切号：若检测到旧 agy 进程运行中则弹出确认，返回 true 表示已弹出确认弹窗。
+    @discardableResult
+    func requestSwitchAccount(to name: String) async -> Bool {
+        guard !isBusy, pendingConfirmation == nil else { return false }
+        let url = Self.storeURL.appendingPathComponent("\(name).kc")
+        guard let blob = try? String(contentsOf: url, encoding: .utf8) else {
+            errorMessage = "找不到快照 \(name)。"
+            return false
+        }
+        guard Self.decode(blob) != nil else {
+            errorMessage = "快照 \(name) 已损坏。"
+            return false
+        }
+        return await runOrConfirm(.switchAccount(name: name))
+    }
+
+    /// 请求轮换到列表中的下一个账号（与 `agy-acct next` 行为一致）。
+    @discardableResult
+    func requestSwitchToNext() async -> Bool {
+        guard !isBusy, pendingConfirmation == nil, accounts.count > 1 else { return false }
+        let nextIndex: Int
+        if let currentIndex = accounts.firstIndex(where: { $0.email == currentEmail }) {
+            nextIndex = (currentIndex + 1) % accounts.count
+        } else {
+            nextIndex = 0
+        }
+        return await requestSwitchAccount(to: accounts[nextIndex].name)
+    }
+
+    /// 请求按智能选号策略切换到最优账号。
+    @discardableResult
+    func requestSmartSwitch(strategy: SmartPickStrategy? = nil) async -> Bool {
+        guard !isBusy, pendingConfirmation == nil else { return false }
+        let activeStrategy = strategy ?? smartStrategy
+
+        guard let target = recommendedAccount(strategy: activeStrategy) else {
+            statusMessage = accounts.count <= 1 ? "至少保存 2 个账号才能智能切换" : "没有可切换的可用账号"
+            return false
+        }
+        return await requestSwitchAccount(to: target.name)
+    }
+
+    /// 请求刷新全部账号配额：若有已保存快照且检测到旧 agy 进程运行中，先弹窗确认。
+    @discardableResult
+    func requestRefreshAllQuotas() async -> Bool {
+        guard !isBusy, pendingConfirmation == nil else { return false }
+        guard Self.locateAgyExecutable() != nil else {
+            errorMessage = "未找到 agy 命令（已检查 ~/.local/bin/agy 与 PATH）。"
+            return false
+        }
+        let snapshotList = Self.loadSnapshots(metadata: Self.loadMetadata())
+        guard !snapshotList.isEmpty else {
+            await refreshCurrentQuota(silent: false)
+            return false
+        }
+        return await runOrConfirm(.refreshAllQuotas)
+    }
+
+    private func runOrConfirm(_ action: PendingActionKind) async -> Bool {
+        let counts = await Self.scanAgyProcessCounts()
+        runningAgySessionCount = counts.sessions
+        guard !isBusy, pendingConfirmation == nil else { return false }
+
+        if counts.total > 0 {
+            pendingConfirmation = PendingActionConfirmation(
+                action: action,
+                sessionCount: counts.sessions,
+                totalProcessCount: counts.total
+            )
+            return true
+        }
+
+        await perform(action)
+        return false
+    }
+
+    func execute(_ confirmation: PendingActionConfirmation, terminateOldProcesses: Bool) async {
+        if pendingConfirmation?.id == confirmation.id {
+            pendingConfirmation = nil
+        }
+        guard !isBusy else { return }
+
+        if terminateOldProcesses {
+            busyAction = .terminatingAgyProcesses
+            let terminationError = await Task.detached(priority: .userInitiated) {
+                await ProcessMonitor.terminateAllProcesses(for: .agy)
+            }.value
+            runningAgySessionCount = await Self.countRunningAgySessions()
+            onAgyProcessesTerminated?()
+            busyAction = nil
+
+            if let terminationError {
+                errorMessage = "结束旧 agy 进程失败，已取消操作：\n\(terminationError)"
+                return
+            }
+        }
+
+        await perform(confirmation.action)
+    }
+
+    func cancelPendingConfirmation() {
+        pendingConfirmation = nil
+    }
+
+    private func perform(_ action: PendingActionKind) async {
+        switch action {
+        case .switchAccount(let name):
+            await switchAccount(to: name)
+        case .refreshAllQuotas:
+            await refreshAllQuotas()
+        }
+    }
+
+    private func switchAccount(to name: String) async {
         guard !isBusy else { return }
         let url = Self.storeURL.appendingPathComponent("\(name).kc")
         guard let blob = try? String(contentsOf: url, encoding: .utf8) else {
@@ -197,18 +354,6 @@ final class AntigravityAccountStore: ObservableObject {
             busyAction = nil
             await refreshCurrentQuota(silent: true)
         }
-    }
-
-    /// 轮换到列表中的下一个账号（与 `agy-acct next` 行为一致）。
-    func switchToNext() async {
-        guard !isBusy, accounts.count > 1 else { return }
-        let nextIndex: Int
-        if let currentIndex = accounts.firstIndex(where: { $0.email == currentEmail }) {
-            nextIndex = (currentIndex + 1) % accounts.count
-        } else {
-            nextIndex = 0
-        }
-        await switchAccount(to: accounts[nextIndex].name)
     }
 
     /// 根据指定策略挑选最佳目标账号（排除当前正在使用的账号）。
@@ -258,19 +403,6 @@ final class AntigravityAccountStore: ObservableObject {
                 return lEff > rEff
             }
         }
-    }
-
-    /// 按当前智能选号策略一键切换到最优账号。
-    func smartSwitch(strategy: SmartPickStrategy? = nil) async {
-        guard !isBusy else { return }
-        let activeStrategy = strategy ?? smartStrategy
-
-        guard let target = recommendedAccount(strategy: activeStrategy) else {
-            statusMessage = accounts.count <= 1 ? "至少保存 2 个账号才能智能切换" : "没有可切换的可用账号"
-            return
-        }
-
-        await switchAccount(to: target.name)
     }
 
     /// 查询当前活跃账号的实时配额（调用官方 `agy usage --json`）。
@@ -325,7 +457,7 @@ final class AntigravityAccountStore: ObservableObject {
 
     /// 串行遍历所有已保存快照查询实时配额：
     /// 逐个临时写入钥匙串 -> 跑 `agy usage --json`（顺便续期过期 token 并写回 `.kc`）-> 结束后恢复原当前账号。
-    func refreshAllQuotas() async {
+    private func refreshAllQuotas() async {
         guard !isBusy else { return }
         guard let agyURL = Self.locateAgyExecutable() else {
             errorMessage = "未找到 agy 命令（已检查 ~/.local/bin/agy 与 PATH）。"
@@ -671,10 +803,15 @@ final class AntigravityAccountStore: ObservableObject {
         return date
     }
 
-    private static func countRunningAgySessions() async -> Int {
+    private static func scanAgyProcessCounts() async -> (sessions: Int, total: Int) {
         await Task.detached(priority: .utility) {
-            ProcessMonitor.scanProcesses().filter { $0.tool == .agy && $0.isMain }.count
+            let items = ProcessMonitor.scanProcesses().filter { $0.tool == .agy }
+            return (sessions: items.filter(\.isMain).count, total: items.count)
         }.value
+    }
+
+    private static func countRunningAgySessions() async -> Int {
+        await scanAgyProcessCounts().sessions
     }
 
     // MARK: - 元数据持久化

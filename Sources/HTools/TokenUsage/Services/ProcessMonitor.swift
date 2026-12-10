@@ -59,6 +59,14 @@ final class ProcessMonitor: ObservableObject {
         terminateProcesses(pids: pids)
     }
 
+    /// 结束指定工具的全部进程及其子进程；全部退出返回 nil，否则返回失败说明。
+    nonisolated static func terminateAllProcesses(for tool: Tool) async -> String? {
+        let pids = scanProcesses().filter { $0.tool == tool }.map(\.pid)
+        let targets = processTree(rootPIDs: pids)
+        guard !targets.isEmpty else { return nil }
+        return await terminate(targets: targets)
+    }
+
     private func terminateProcesses(pids: [pid_t]) {
         let targets = Self.processTree(rootPIDs: pids).filter {
             !terminatingPIDs.contains($0.pid)
@@ -73,27 +81,32 @@ final class ProcessMonitor: ObservableObject {
 
         Task {
             defer { terminatingPIDs.subtract(targetPIDs) }
-            var failures: [pid_t: String] = [:]
-            for target in targets {
-                if let error = Self.sendSignal(SIGTERM, to: target) {
-                    failures[target.pid] = error
-                }
-            }
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            for target in targets {
-                if let error = Self.sendSignal(SIGKILL, to: target) {
-                    failures[target.pid] = error
-                }
-            }
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            let remaining = targets.filter { Self.isSameProcess($0) }
-            if !remaining.isEmpty {
-                terminationError = remaining.map {
-                    "PID \($0.pid)：\(failures[$0.pid] ?? "进程仍在运行，请重试")"
-                }.joined(separator: "\n")
+            if let error = await Self.terminate(targets: targets) {
+                terminationError = error
             }
             await refreshAsync()
         }
+    }
+
+    nonisolated private static func terminate(targets: [ProcessTarget]) async -> String? {
+        var failures: [pid_t: String] = [:]
+        for target in targets {
+            if let error = sendSignal(SIGTERM, to: target) {
+                failures[target.pid] = error
+            }
+        }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        for target in targets {
+            if let error = sendSignal(SIGKILL, to: target) {
+                failures[target.pid] = error
+            }
+        }
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        let remaining = targets.filter { isSameProcess($0) }
+        guard !remaining.isEmpty else { return nil }
+        return remaining.map {
+            "PID \($0.pid)：\(failures[$0.pid] ?? "进程仍在运行，请重试")"
+        }.joined(separator: "\n")
     }
 
     private struct ProcessTarget {

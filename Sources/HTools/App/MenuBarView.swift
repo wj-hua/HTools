@@ -93,6 +93,9 @@ private struct MenuBarAccountSection: View {
     let onOpen: () -> Void
 
     private var subtitle: String {
+        if store.busyAction == .terminatingAgyProcesses {
+            return "正在结束旧会话…"
+        }
         if case let .switching(name) = store.busyAction {
             return "正在切到 \(name)…"
         }
@@ -135,7 +138,11 @@ private struct MenuBarAccountSection: View {
                                 let isCurrent = account.email == store.currentEmail
                                 Button {
                                     guard !isCurrent else { return }
-                                    Task { await store.switchAccount(to: account.name) }
+                                    Task {
+                                        if await store.requestSwitchAccount(to: account.name) {
+                                            onOpen()
+                                        }
+                                    }
                                 } label: {
                                     Text(menuLabel(for: account, isCurrent: isCurrent))
                                 }
@@ -152,7 +159,11 @@ private struct MenuBarAccountSection: View {
 
                         if let best = store.recommendedAccount() {
                             Button {
-                                Task { await store.smartSwitch() }
+                                Task {
+                                    if await store.requestSmartSwitch() {
+                                        onOpen()
+                                    }
+                                }
                             } label: {
                                 Label("切到 \(best.name)", systemImage: "sparkles")
                                     .font(.caption.weight(.medium))

@@ -46,6 +46,9 @@ final class AppModel: ObservableObject {
     init() {
         clipboardViewModel = ClipboardViewModel(store: pasteStore, pasteService: pasteService)
         snip.onTranslate = { [weak self] image in self?.translate(image) }
+        antigravityAccounts.onAgyProcessesTerminated = { [weak self] in
+            self?.processMonitor.refresh()
+        }
     }
 
     /// 截图翻译：切到翻译页并带到前台，识别结果和译文直接显示在页面上。
