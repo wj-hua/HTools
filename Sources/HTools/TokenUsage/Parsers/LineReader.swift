@@ -11,16 +11,24 @@ final class LineReader: Sequence, IteratorProtocol {
     private var lineBuffer: UnsafeMutablePointer<CChar>?
     private var lineCap: Int = 0
     private let shouldClose: Bool
-    private let needle: [UInt8]
+    private let needles: [[UInt8]]
 
-    init?(url: URL, containing needle: String) {
+    convenience init?(url: URL, containing needle: String) {
+        self.init(url: url, containingAny: [needle])
+    }
+
+    init?(url: URL, containingAny needles: [String]) {
         guard let fp = fopen(url.path, "r") else { return nil }
         self.filePointer = fp
         self.shouldClose = true
-        self.needle = Array(needle.utf8)
+        self.needles = needles.filter { !$0.isEmpty }.map { Array($0.utf8) }
     }
 
-    init(handle: FileHandle, containing needle: String) {
+    convenience init(handle: FileHandle, containing needle: String) {
+        self.init(handle: handle, containingAny: [needle])
+    }
+
+    init(handle: FileHandle, containingAny needles: [String]) {
         let fd = handle.fileDescriptor
         let dupFd = dup(fd)
         if dupFd >= 0 {
@@ -30,7 +38,7 @@ final class LineReader: Sequence, IteratorProtocol {
             self.filePointer = nil
             self.shouldClose = false
         }
-        self.needle = Array(needle.utf8)
+        self.needles = needles.filter { !$0.isEmpty }.map { Array($0.utf8) }
     }
 
     deinit {
@@ -47,8 +55,10 @@ final class LineReader: Sequence, IteratorProtocol {
         while true {
             let read = getline(&lineBuffer, &lineCap, filePointer)
             guard read > 0, let lineBuffer else { return nil }
-            let found = needle.withUnsafeBytes { memmem(lineBuffer, read, $0.baseAddress, $0.count) }
-            guard found != nil else { continue }
+            let found = needles.isEmpty || needles.contains { needle in
+                needle.withUnsafeBytes { memmem(lineBuffer, read, $0.baseAddress, $0.count) != nil }
+            }
+            guard found else { continue }
             return Data(bytes: lineBuffer, count: read)
         }
     }

@@ -3,24 +3,44 @@ import SwiftUI
 /// GUI 和由客户端启动的 MCP 进程使用同一个固定的偏好设置域。
 enum MCPSettings {
     private static let defaults = UserDefaults(suiteName: "com.mino.HTools.MCP")!
-    private static let prefix = "disabled."
+    private static let toolPrefix = "disabled."
+    private static let groupPrefix = "groupDisabled."
+
+    static func isGroupEnabled(_ group: MCPToolGroup) -> Bool {
+        defaults.synchronize()
+        return !defaults.bool(forKey: groupPrefix + group.rawValue)
+    }
+
+    static func setGroupEnabled(_ enabled: Bool, for group: MCPToolGroup) {
+        defaults.set(!enabled, forKey: groupPrefix + group.rawValue)
+        defaults.synchronize()
+    }
+
+    static func isSingleToolEnabled(_ name: String) -> Bool {
+        let canonical = MCPToolGroup.canonicalToolName(name)
+        defaults.synchronize()
+        return !defaults.bool(forKey: toolPrefix + canonical)
+    }
 
     static func isEnabled(_ name: String) -> Bool {
-        defaults.synchronize()
-        return !defaults.bool(forKey: prefix + name)
+        let canonical = MCPToolGroup.canonicalToolName(name)
+        if let group = MCPToolGroup.group(for: canonical), !isGroupEnabled(group) {
+            return false
+        }
+        return isSingleToolEnabled(canonical)
     }
 
     static func setEnabled(_ enabled: Bool, for name: String) {
-        defaults.set(!enabled, forKey: prefix + name)
+        let canonical = MCPToolGroup.canonicalToolName(name)
+        defaults.set(!enabled, forKey: toolPrefix + canonical)
         defaults.synchronize()
     }
 }
 
-/// 工具元数据，包含分类、图标、视觉色系与参数提示。
+/// 工具元数据，包含展示名、图标、视觉色系与参数提示；分组统一来自 `MCPToolGroup`。
 private struct ToolMeta {
     let name: String
     let displayName: String
-    let category: String
     let icon: String
     let tint: Color
     let returnType: String
@@ -32,7 +52,6 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "Token 用量查询",
-                category: "AI 与统计",
                 icon: "chart.bar.xaxis",
                 tint: .blue,
                 returnType: "JSON 统计",
@@ -42,7 +61,6 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "AI 进程监控",
-                category: "AI 与统计",
                 icon: "memorychip",
                 tint: .purple,
                 returnType: "JSON 列表",
@@ -52,7 +70,6 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "任务清单查询",
-                category: "任务协同",
                 icon: "checklist",
                 tint: .green,
                 returnType: "JSON 数组",
@@ -62,7 +79,6 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "调试设备列表",
-                category: "手机调试",
                 icon: "iphone.gen3",
                 tint: .teal,
                 returnType: "JSON 列表",
@@ -72,7 +88,6 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "设备硬件信息",
-                category: "手机调试",
                 icon: "info.circle",
                 tint: .cyan,
                 returnType: "JSON 详情",
@@ -82,7 +97,6 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "当前前台应用",
-                category: "手机调试",
                 icon: "app.badge",
                 tint: .indigo,
                 returnType: "JSON 包名",
@@ -92,17 +106,15 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "手机屏幕截图",
-                category: "手机调试",
                 icon: "camera.viewfinder",
                 tint: .pink,
-                returnType: "图片 (PNG/JPEG)",
-                paramSummary: "deviceId: 设备 ID (多设备时必填)"
+                returnType: "图片或路径 JSON",
+                paramSummary: "deviceId, outputPath, maxDimension (128-4096), format, quality, returnImage"
             )
         case "get_logcat":
             return ToolMeta(
                 name: name,
                 displayName: "设备日志",
-                category: "手机调试",
                 icon: "doc.text.magnifyingglass",
                 tint: .orange,
                 returnType: "日志文本",
@@ -112,7 +124,6 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "蒲公英安装包上传",
-                category: "应用分发",
                 icon: "arrow.up.circle",
                 tint: .orange,
                 returnType: "JSON 构建信息",
@@ -122,7 +133,6 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "APK 多渠道打包",
-                category: "应用分发",
                 icon: "shippingbox",
                 tint: .green,
                 returnType: "JSON 渠道产物列表",
@@ -132,7 +142,6 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "Stetho 应用列表",
-                category: "网络抓包",
                 icon: "network",
                 tint: .blue,
                 returnType: "JSON 列表",
@@ -142,7 +151,6 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "即时抓包",
-                category: "网络抓包",
                 icon: "record.circle",
                 tint: .teal,
                 returnType: "JSON 请求与正文",
@@ -152,7 +160,6 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "启动后台抓包",
-                category: "网络抓包",
                 icon: "play.circle",
                 tint: .green,
                 returnType: "JSON 会话状态",
@@ -162,7 +169,6 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "查询抓包请求",
-                category: "网络抓包",
                 icon: "magnifyingglass.circle",
                 tint: .indigo,
                 returnType: "JSON 摘要或详情",
@@ -172,7 +178,6 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: "停止后台抓包",
-                category: "网络抓包",
                 icon: "stop.circle",
                 tint: .red,
                 returnType: "JSON 统计",
@@ -182,13 +187,35 @@ private struct ToolMeta {
             return ToolMeta(
                 name: name,
                 displayName: name,
-                category: "常规工具",
                 icon: "wrench.and.screwdriver",
                 tint: .secondary,
                 returnType: "JSON",
                 paramSummary: nil
             )
         }
+    }
+}
+
+private enum ClientGroupPreset: String, CaseIterable, Identifiable {
+    case followGUI = "跟随开关"
+    case debug = "仅设备调试"
+    case local = "仅本机/打包"
+
+    var id: String { rawValue }
+
+    var groupArgument: String? {
+        switch self {
+        case .followGUI: return nil
+        case .debug: return "--mcp-groups=debug"
+        case .local: return "--mcp-groups=local"
+        }
+    }
+
+    var cliArgs: [String] {
+        if let groupArgument {
+            return ["--mcp", groupArgument]
+        }
+        return ["--mcp"]
     }
 }
 
@@ -201,18 +228,35 @@ private enum ConfigFormat: String, CaseIterable, Identifiable {
 
 struct MCPManagementView: View {
     @State private var enabled: [String: Bool] = [:]
+    @State private var groupEnabled: [MCPToolGroup: Bool] = [:]
     @State private var toastMessage: String?
     @State private var configFormat: ConfigFormat = .fields
+    @State private var groupPreset: ClientGroupPreset = .followGUI
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var executablePath: String {
         Bundle.main.executableURL?.path ?? CommandLine.arguments[0]
     }
 
+    private func isGroupOn(_ group: MCPToolGroup) -> Bool {
+        groupEnabled[group] ?? MCPSettings.isGroupEnabled(group)
+    }
+
+    private func isToolOn(_ name: String) -> Bool {
+        enabled[name] ?? MCPSettings.isSingleToolEnabled(name)
+    }
+
+    private func isToolEffective(_ name: String) -> Bool {
+        if let group = MCPToolGroup.group(for: name), !isGroupOn(group) {
+            return false
+        }
+        return isToolOn(name)
+    }
+
     private var enabledCount: Int {
         HToolsMCP.definitions.filter { def in
             guard let name = def["name"] as? String else { return false }
-            return enabled[name] ?? MCPSettings.isEnabled(name)
+            return isToolEffective(name)
         }.count
     }
 
@@ -220,13 +264,14 @@ struct MCPManagementView: View {
         let escapedPath = executablePath
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
+        let argsJSON = groupPreset.cliArgs.map { "        \"\($0)\"" }.joined(separator: ",\n")
         return """
         {
           "mcpServers": {
             "htools": {
               "command": "\(escapedPath)",
               "args": [
-                "--mcp"
+        \(argsJSON)
               ]
             }
           }
@@ -234,23 +279,16 @@ struct MCPManagementView: View {
         """
     }
 
-    private var groupedDefinitions: [(category: String, tools: [[String: Any]])] {
-        var groups: [String: [[String: Any]]] = [:]
-        var order: [String] = []
-
+    private var groupedDefinitions: [(group: MCPToolGroup, tools: [[String: Any]])] {
+        var groups: [MCPToolGroup: [[String: Any]]] = [:]
         for def in HToolsMCP.definitions {
-            guard let name = def["name"] as? String else { continue }
-            let cat = ToolMeta.meta(for: name).category
-            if groups[cat] == nil {
-                groups[cat] = []
-                order.append(cat)
-            }
-            groups[cat]?.append(def)
+            guard let name = def["name"] as? String,
+                  let group = MCPToolGroup.group(for: name) else { continue }
+            groups[group, default: []].append(def)
         }
-
-        return order.compactMap { cat in
-            guard let list = groups[cat] else { return nil }
-            return (category: cat, tools: list)
+        return MCPToolGroup.allCases.compactMap { group in
+            guard let list = groups[group], !list.isEmpty else { return nil }
+            return (group: group, tools: list)
         }
     }
 
@@ -278,7 +316,7 @@ struct MCPManagementView: View {
                         Label("复制完整 JSON 配置", systemImage: "doc.on.doc")
                     }
                     Button {
-                        let cmd = "\"\(executablePath)\" --mcp"
+                        let cmd = "\"\(executablePath)\" \(groupPreset.cliArgs.joined(separator: " "))"
                         if Pasteboard.copy(cmd) { toastMessage = "已复制完整命令行" }
                     } label: {
                         Label("复制完整命令行", systemImage: "terminal")
@@ -335,15 +373,29 @@ struct MCPManagementView: View {
                     .fixedSize()
                 }
 
-                Text("在 HCode、Claude Desktop 或 Cursor 等 MCP 客户端中配置服务。客户端在需要时自动启动进程，无需保持 HTools 窗口运行。")
+                Text("在 HCode、Claude Desktop 或 Cursor 等 MCP 客户端中配置服务。支持用 --mcp-groups 按会话覆盖开放分组（如 debug / local / device,network）。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+
+                HStack(spacing: 10) {
+                    Text("会话分组")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Picker("会话分组", selection: $groupPreset) {
+                        ForEach(ClientGroupPreset.allCases) { preset in
+                            Text(preset.rawValue).tag(preset)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
 
                 if configFormat == .fields {
                     VStack(alignment: .leading, spacing: 10) {
                         connectionRow(title: "服务名称", value: "htools")
                         connectionRow(title: "执行命令", value: executablePath)
-                        connectionRow(title: "启动参数", value: "--mcp")
+                        connectionRow(title: "启动参数", value: groupPreset.cliArgs.joined(separator: " "))
                     }
                     .padding(.vertical, 2)
                 } else {
@@ -441,6 +493,17 @@ struct MCPManagementView: View {
             VStack(alignment: .leading, spacing: 14) {
                 CardHeader("开放的工具", systemImage: "wrench.and.screwdriver") {
                     HStack(spacing: 8) {
+                        Button("仅开调试") {
+                            applyGroupPreset(MCPToolGroup.debugPreset)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+
+                        Text("·")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+
                         Button("全部开启") {
                             setAllTools(enabled: true)
                         }
@@ -463,27 +526,75 @@ struct MCPManagementView: View {
                     }
                 }
 
-                Text("关闭后对应工具将被隐藏并拒绝调用；重新连接客户端可刷新工具列表。所有开放工具均为只读设计。")
+                Text("关闭分组可一键隐藏并停用整组工具，同时保留组内各个工具的独立开关状态；重新连接客户端可刷新工具列表。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
                 VStack(alignment: .leading, spacing: 14) {
-                    ForEach(Array(groupedDefinitions.enumerated()), id: \.offset) { catIndex, group in
+                    ForEach(Array(groupedDefinitions.enumerated()), id: \.element.group.id) { catIndex, item in
                         if catIndex > 0 {
                             Divider()
                         }
 
+                        let group = item.group
+                        let groupOn = isGroupOn(group)
+                        let activeInGroup = item.tools.filter { def in
+                            guard let name = def["name"] as? String else { return false }
+                            return groupOn && isToolOn(name)
+                        }.count
+                        let anim = reduceMotion ? .easeInOut(duration: 0.15) : Motion.snappy
+
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(group.category)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.top, catIndex > 0 ? 2 : 0)
+                            HStack(alignment: .center, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(group.title)
+                                            .font(.callout.weight(.semibold))
+                                            .foregroundStyle(groupOn ? .primary : .secondary)
+
+                                        Text(group.rawValue)
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(.tertiary)
+
+                                        Text("\(activeInGroup) / \(item.tools.count)")
+                                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(groupOn ? Color.accentColor : Color.secondary)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(
+                                                Capsule()
+                                                    .fill((groupOn ? Color.accentColor : Color.secondary).opacity(0.12))
+                                            )
+                                    }
+
+                                    Text(group.summary)
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+
+                                Spacer(minLength: 8)
+
+                                Toggle("", isOn: Binding(
+                                    get: { isGroupOn(group) },
+                                    set: { value in
+                                        withAnimation(anim) {
+                                            groupEnabled[group] = value
+                                            MCPSettings.setGroupEnabled(value, for: group)
+                                        }
+                                    }
+                                ))
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .labelsHidden()
+                            }
+                            .padding(.top, catIndex > 0 ? 2 : 0)
 
                             VStack(spacing: 8) {
-                                ForEach(Array(group.tools.enumerated()), id: \.offset) { _, def in
-                                    toolRow(def)
+                                ForEach(Array(item.tools.enumerated()), id: \.offset) { _, def in
+                                    toolRow(def, groupOn: groupOn)
                                 }
                             }
+                            .opacity(groupOn ? 1.0 : 0.55)
                         }
                     }
                 }
@@ -504,11 +615,11 @@ struct MCPManagementView: View {
     }
 
     @ViewBuilder
-    private func toolRow(_ definition: [String: Any]) -> some View {
+    private func toolRow(_ definition: [String: Any], groupOn: Bool) -> some View {
         if let name = definition["name"] as? String,
            let description = definition["description"] as? String {
             let meta = ToolMeta.meta(for: name)
-            let isToolOn = enabled[name] ?? MCPSettings.isEnabled(name)
+            let isEffectiveOn = groupOn && isToolOn(name)
             let anim = reduceMotion ? .easeInOut(duration: 0.15) : Motion.snappy
 
             HStack(alignment: .top, spacing: 12) {
@@ -516,14 +627,14 @@ struct MCPManagementView: View {
                     systemImage: meta.icon,
                     tint: meta.tint,
                     size: 32,
-                    isActive: isToolOn
+                    isActive: isEffectiveOn
                 )
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(meta.displayName)
                             .font(.callout.weight(.medium))
-                            .foregroundStyle(isToolOn ? .primary : .secondary)
+                            .foregroundStyle(isEffectiveOn ? .primary : .secondary)
 
                         Text(name)
                             .font(.system(size: 11, weight: .regular, design: .monospaced))
@@ -537,12 +648,12 @@ struct MCPManagementView: View {
 
                         Text(meta.returnType)
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(isToolOn ? meta.tint : .secondary)
+                            .foregroundStyle(isEffectiveOn ? meta.tint : .secondary)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
                             .background(
                                 Capsule()
-                                    .fill((isToolOn ? meta.tint : Color.secondary).opacity(0.12))
+                                    .fill((isEffectiveOn ? meta.tint : Color.secondary).opacity(0.12))
                             )
                     }
 
@@ -565,7 +676,7 @@ struct MCPManagementView: View {
                 Spacer(minLength: 12)
 
                 Toggle("", isOn: Binding(
-                    get: { enabled[name] ?? MCPSettings.isEnabled(name) },
+                    get: { isToolOn(name) },
                     set: { value in
                         withAnimation(anim) {
                             enabled[name] = value
@@ -575,6 +686,7 @@ struct MCPManagementView: View {
                 ))
                 .toggleStyle(.switch)
                 .labelsHidden()
+                .disabled(!groupOn)
             }
             .padding(.vertical, 2)
         }
@@ -582,9 +694,25 @@ struct MCPManagementView: View {
 
     // MARK: - 操作
 
+    private func applyGroupPreset(_ groups: Set<MCPToolGroup>) {
+        let anim = reduceMotion ? .easeInOut(duration: 0.15) : Motion.snappy
+        withAnimation(anim) {
+            for group in MCPToolGroup.allCases {
+                let on = groups.contains(group)
+                groupEnabled[group] = on
+                MCPSettings.setGroupEnabled(on, for: group)
+            }
+        }
+        toastMessage = "已切换为仅设备调试与抓包"
+    }
+
     private func setAllTools(enabled isEnabled: Bool) {
         let anim = reduceMotion ? .easeInOut(duration: 0.15) : Motion.snappy
         withAnimation(anim) {
+            for group in MCPToolGroup.allCases {
+                groupEnabled[group] = isEnabled
+                MCPSettings.setGroupEnabled(isEnabled, for: group)
+            }
             for definition in HToolsMCP.definitions {
                 if let name = definition["name"] as? String {
                     enabled[name] = isEnabled
@@ -596,9 +724,12 @@ struct MCPManagementView: View {
     }
 
     private func refresh() {
+        for group in MCPToolGroup.allCases {
+            groupEnabled[group] = MCPSettings.isGroupEnabled(group)
+        }
         for definition in HToolsMCP.definitions {
             if let name = definition["name"] as? String {
-                enabled[name] = MCPSettings.isEnabled(name)
+                enabled[name] = MCPSettings.isSingleToolEnabled(name)
             }
         }
     }

@@ -122,6 +122,13 @@ final class UsageStore: ObservableObject {
             let toolEvents = events.filter { $0.tool == tool }
             let total = toolEvents.reduce(0) { $0 + $1.totalTokens }
             print("\(tool.rawValue): \(toolEvents.count) events, \(total) tokens")
+            var byModel: [String: Int] = [:]
+            for event in toolEvents {
+                byModel[UsageEvent.displayModelName(event.model), default: 0] += event.totalTokens
+            }
+            for (model, amount) in byModel.sorted(by: { $0.value > $1.value }) {
+                print("    \(model): \(amount)")
+            }
         }
         for g in Granularity.allCases {
             print("-- \(g.rawValue) --")

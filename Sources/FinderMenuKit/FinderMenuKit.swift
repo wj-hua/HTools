@@ -18,6 +18,7 @@ public struct FinderMenuConfig: Codable, Equatable {
     public var showNewFile = true
     public var showCopyPath = true
     public var showChannelPack = true
+    public var showPgyerUpload = true
     /// 勾选的“在 X 打开”目标标识。
     public var openApps: Set<String> = ["com.apple.Terminal", "com.sublimetext.4", "abnerworks.Typora", "com.mino.hcode", "com.mino.hcode.local"]
     /// 旧配置首次读取时启用 HCode；保存后仍可在设置中关闭。
@@ -33,6 +34,7 @@ public struct FinderMenuConfig: Codable, Equatable {
         showNewFile = try c.decodeIfPresent(Bool.self, forKey: .showNewFile) ?? true
         showCopyPath = try c.decodeIfPresent(Bool.self, forKey: .showCopyPath) ?? true
         showChannelPack = try c.decodeIfPresent(Bool.self, forKey: .showChannelPack) ?? true
+        showPgyerUpload = try c.decodeIfPresent(Bool.self, forKey: .showPgyerUpload) ?? true
         openApps = try c.decodeIfPresent(Set<String>.self, forKey: .openApps)
             ?? ["com.apple.Terminal", "com.sublimetext.4", "abnerworks.Typora", "com.mino.hcode", "com.mino.hcode.local"]
         hcodeDefaultAdded = try c.decodeIfPresent(Bool.self, forKey: .hcodeDefaultAdded)

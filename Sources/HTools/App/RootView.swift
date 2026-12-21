@@ -1,4 +1,3 @@
-import FinderMenuKit
 import SwiftUI
 
 enum AppSection: String, CaseIterable, Identifiable {
@@ -88,11 +87,7 @@ struct RootView: View {
             model.openMainWindow = { openWindow(id: "main") }
         }
         .onOpenURL { url in
-            if let request = FinderMenuRequest(url: url), case .channelPack(let apkURL) = request {
-                model.openChannelPack(apkURL: apkURL)
-            } else if url.isFileURL && url.pathExtension.lowercased() == "apk" {
-                model.openChannelPack(apkURL: url)
-            }
+            model.handleOpenURL(url)
         }
     }
 

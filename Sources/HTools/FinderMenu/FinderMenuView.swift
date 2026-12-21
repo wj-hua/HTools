@@ -20,6 +20,7 @@ struct FinderMenuView: View {
                         Toggle("新建文件", isOn: $config.showNewFile)
                         Toggle("拷贝路径", isOn: $config.showCopyPath)
                         Toggle("APK 输出渠道包", isOn: $config.showChannelPack)
+                        Toggle("安装包上传蒲公英", isOn: $config.showPgyerUpload)
                     }
                 }
 

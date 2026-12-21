@@ -8,6 +8,9 @@ public enum FinderMenuRequest: Equatable {
     case newFile(directory: URL, template: FinderMenuConfig.Template)
     case openApp(bundleID: String, urls: [URL])
     case channelPack(apkURL: URL)
+    case pgyerUpload(fileURL: URL)
+
+    public static let pgyerSupportedExtensions: Set<String> = ["apk", "ipa", "hap"]
 
     private static let scheme = "htools"
     private static let mainAppScheme = "htools-app"
@@ -33,6 +36,9 @@ public enum FinderMenuRequest: Equatable {
         case "/channel-pack":
             guard let path = value("path") else { return nil }
             self = .channelPack(apkURL: URL(fileURLWithPath: path))
+        case "/pgyer-upload":
+            guard let path = value("path") else { return nil }
+            self = .pgyerUpload(fileURL: URL(fileURLWithPath: path))
         default:
             return nil
         }
@@ -59,6 +65,10 @@ public enum FinderMenuRequest: Equatable {
             components.scheme = Self.mainAppScheme
             components.path = "/channel-pack"
             components.queryItems = [URLQueryItem(name: "path", value: apkURL.path)]
+        case let .pgyerUpload(fileURL):
+            components.scheme = Self.mainAppScheme
+            components.path = "/pgyer-upload"
+            components.queryItems = [URLQueryItem(name: "path", value: fileURL.path)]
         }
         return components.url
     }
@@ -100,15 +110,19 @@ public enum FinderMenuRequest: Equatable {
                 completion()
             }
 
-        case let .channelPack(apkURL):
-            if let mainAppURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.mino.htools"),
-               let requestURL = Self.channelPack(apkURL: apkURL).url {
-                NSWorkspace.shared.open([requestURL], withApplicationAt: mainAppURL, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
-                    completion()
-                }
-            } else {
+        case .channelPack, .pgyerUpload:
+            openInMainApp(completion: completion)
+        }
+    }
+
+    private func openInMainApp(completion: @escaping () -> Void) {
+        if let mainAppURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.mino.htools"),
+           let requestURL = url {
+            NSWorkspace.shared.open([requestURL], withApplicationAt: mainAppURL, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
                 completion()
             }
+        } else {
+            completion()
         }
     }
 

@@ -1,5 +1,4 @@
 import AppKit
-import FinderMenuKit
 import SwiftUI
 
 struct HToolsApp: App {
@@ -67,12 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
-            if let request = FinderMenuRequest(url: url), case .channelPack(let apkURL) = request {
-                model.openChannelPack(apkURL: apkURL)
-                return
-            }
-            if url.isFileURL && url.pathExtension.lowercased() == "apk" {
-                model.openChannelPack(apkURL: url)
+            if model.handleOpenURL(url) {
                 return
             }
         }

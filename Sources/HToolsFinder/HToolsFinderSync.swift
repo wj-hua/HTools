@@ -44,6 +44,12 @@ final class HToolsFinderSync: FIFinderSync {
             menu.addItem(item)
         }
 
+        if config.showPgyerUpload, Self.selectedPgyerPackageURL != nil {
+            let item = makeItem("用 HTools 上传蒲公英", action: #selector(uploadToPgyer(_:)))
+            item.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: nil)
+            menu.addItem(item)
+        }
+
         for (index, app) in OpenWithApp.all.enumerated() where config.openApps.contains(app.bundleID) {
             guard let appURL = OpenWithApp.url(of: app) else { continue }
             let item = makeItem("在 \(app.name) 打开", action: #selector(openInApp(_:)), tag: index)
@@ -74,8 +80,13 @@ final class HToolsFinderSync: FIFinderSync {
             .first { $0.pathExtension.lowercased() == "apk" }
     }
 
+    private static var selectedPgyerPackageURL: URL? {
+        (FIFinderSyncController.default().selectedItemURLs() ?? [])
+            .first { FinderMenuRequest.pgyerSupportedExtensions.contains($0.pathExtension.lowercased()) }
+    }
+
     /// 扩展位于 HTools.app/Contents/PlugIns，助手位于 HTools.app/Contents/Library，主 App 位于上三级目录。
-    /// 普通文件操作交给助手（无界面）；渠道打包直接打开主 App。
+    /// 普通文件操作交给助手（无界面）；渠道打包和蒲公英上传直接打开主 App。
     private static let helperURL = Bundle.main.bundleURL
         .deletingLastPathComponent().deletingLastPathComponent()
         .appending(path: "Library/HToolsFinderHelper.app")
@@ -103,6 +114,11 @@ final class HToolsFinderSync: FIFinderSync {
     @objc private func channelPackAPK(_ sender: NSMenuItem) {
         guard let apkURL = Self.selectedAPKURL else { return }
         sendToMainApp(.channelPack(apkURL: apkURL))
+    }
+
+    @objc private func uploadToPgyer(_ sender: NSMenuItem) {
+        guard let fileURL = Self.selectedPgyerPackageURL else { return }
+        sendToMainApp(.pgyerUpload(fileURL: fileURL))
     }
 
     @objc private func openInApp(_ sender: NSMenuItem) {

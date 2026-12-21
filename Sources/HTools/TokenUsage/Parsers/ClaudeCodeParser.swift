@@ -74,7 +74,8 @@ enum ClaudeCodeParser {
                 cacheReadTokens: usage["cache_read_input_tokens"] as? Int ?? 0,
                 cacheCreationTokens: usage["cache_creation_input_tokens"] as? Int ?? 0,
                 outputTokens: contentOutput,
-                reasoningTokens: thinkingTokens
+                reasoningTokens: thinkingTokens,
+                model: message["model"] as? String
             ))
         }
         return events

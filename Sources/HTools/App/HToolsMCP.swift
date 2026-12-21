@@ -1,6 +1,91 @@
 import Foundation
 import ImageIO
 
+/// MCP 工具分组：GUI 分组开关与 CLI `--mcp-groups` 共用同一份定义。
+enum MCPToolGroup: String, CaseIterable, Identifiable {
+    case device
+    case network
+    case stats
+    case tasks
+    case distribution
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .device: return "设备调试"
+        case .network: return "网络抓包"
+        case .stats: return "本机统计"
+        case .tasks: return "任务清单"
+        case .distribution: return "应用分发"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .device: return "设备信息、前台应用、截图与日志"
+        case .network: return "Stetho 目标发现与网络抓包"
+        case .stats: return "AI Token 用量与进程内存"
+        case .tasks: return "HTools 已保存的任务"
+        case .distribution: return "多渠道打包与蒲公英上传"
+        }
+    }
+
+    static let debugPreset: Set<MCPToolGroup> = [.device, .network]
+    static let localPreset: Set<MCPToolGroup> = [.stats, .tasks, .distribution]
+
+    private static let toolMap: [String: MCPToolGroup] = [
+        "list_devices": .device,
+        "get_device_info": .device,
+        "get_foreground_app": .device,
+        "capture_device_screen": .device,
+        "get_logcat": .device,
+        "list_stetho_targets": .network,
+        "capture_stetho_requests": .network,
+        "start_stetho_capture": .network,
+        "get_stetho_requests": .network,
+        "stop_stetho_capture": .network,
+        "get_token_usage": .stats,
+        "list_ai_processes": .stats,
+        "list_tasks": .tasks,
+        "upload_to_pgyer": .distribution,
+        "build_channel_apks": .distribution
+    ]
+
+    static func canonicalToolName(_ name: String) -> String {
+        name == "upload_apk_to_pgyer" ? "upload_to_pgyer" : name
+    }
+
+    static func group(for name: String) -> MCPToolGroup? {
+        toolMap[canonicalToolName(name)]
+    }
+
+    /// 解析逗号分隔的分组列表，支持 preset 别名：`debug`、`local`、`all`。
+    static func parse(_ raw: String) throws -> Set<MCPToolGroup> {
+        let tokens = raw
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else {
+            throw NSError(domain: "HToolsMCP", code: 1, userInfo: [NSLocalizedDescriptionKey: "分组列表不能为空；可选：device, network, stats, tasks, distribution, debug, local, all"])
+        }
+        var result = Set<MCPToolGroup>()
+        for token in tokens {
+            switch token {
+            case "all": result.formUnion(allCases)
+            case "debug": result.formUnion(debugPreset)
+            case "local": result.formUnion(localPreset)
+            default:
+                guard let group = MCPToolGroup(rawValue: token) else {
+                    throw NSError(domain: "HToolsMCP", code: 1, userInfo: [NSLocalizedDescriptionKey: "未知工具分组「\(token)」；可选：device, network, stats, tasks, distribution, debug, local, all"])
+                }
+                result.insert(group)
+            }
+        }
+        return result
+    }
+}
+
 /// A local MCP server. stdout is reserved for newline-delimited JSON-RPC.
 @MainActor
 enum HToolsMCP {
@@ -12,7 +97,7 @@ enum HToolsMCP {
         ], "additionalProperties": false
     ]
     static let definitions: [[String: Any]] = [
-        ["name": "get_token_usage", "description": "查询本机 AI 工具的 token 用量；总数包括缓存和推理 token。", "inputSchema": [
+        ["name": "get_token_usage", "description": "查询本机 AI 工具及具体模型的 token 用量；总数包括缓存和推理 token。", "inputSchema": [
             "type": "object", "properties": ["period": ["type": "string", "enum": ["today", "week", "month", "total"], "description": "默认 today，按 Mac 本地时区计算"]], "additionalProperties": false
         ]],
         ["name": "list_ai_processes", "description": "查询本机当前用户的 AI 工具进程及内存。", "inputSchema": emptySchema],
@@ -22,7 +107,16 @@ enum HToolsMCP {
         ["name": "list_devices", "description": "列出 ADB 和 HDC 设备及连接状态。", "inputSchema": emptySchema],
         ["name": "get_device_info", "description": "查询已连接设备的信息。", "inputSchema": deviceSchema],
         ["name": "get_foreground_app", "description": "查询已连接设备当前前台应用。", "inputSchema": deviceSchema],
-        ["name": "capture_device_screen", "description": "截取已连接手机的当前屏幕并返回图片。", "inputSchema": deviceSchema],
+        ["name": "capture_device_screen", "description": "截取已连接手机的当前屏幕。支持落盘路径和等比缩放/格式压缩；传入 outputPath 时默认只返回文件路径与元信息，避免连续把原图塞进上下文。", "inputSchema": [
+            "type": "object", "properties": [
+                "deviceId": ["type": "string", "description": "设备 ID，来自 list_devices；多设备时必填"],
+                "outputPath": ["type": "string", "description": "可选。保存截图的文件或目录路径（支持 ~）。传入后默认不返回 base64 图片"],
+                "maxDimension": ["type": "integer", "description": "可选。最长边像素上限（128-4096），超过时等比缩小，不放大"],
+                "format": ["type": "string", "enum": ["png", "jpeg"], "description": "可选。输出格式；省略时按 outputPath 扩展名推断，否则保持原格式"],
+                "quality": ["type": "number", "description": "可选。JPEG 压缩质量（0.1-1.0，默认 0.8），仅 format 为 jpeg 时生效"],
+                "returnImage": ["type": "boolean", "description": "可选。是否在响应中返回 base64 图片。未传 outputPath 时默认 true，传了 outputPath 时默认 false"]
+            ], "additionalProperties": false
+        ]],
         ["name": "get_logcat", "description": "读取已连接设备最近的日志（Android 为 logcat，鸿蒙为 hilog），可按应用、级别和关键字筛选，适合分析崩溃和异常。", "inputSchema": [
             "type": "object", "properties": [
                 "deviceId": ["type": "string", "description": "设备 ID，来自 list_devices；多设备时必填"],
@@ -88,6 +182,13 @@ enum HToolsMCP {
     ]
 
     static func run() async {
+        let activeGroups: Set<MCPToolGroup>?
+        do {
+            activeGroups = try parseActiveGroupsFromEnvironment()
+        } catch {
+            FileHandle.standardError.write(Data("HTools MCP 启动失败：\(error.localizedDescription)\n".utf8))
+            exit(2)
+        }
         while let line = readLine() {
             guard let data = line.data(using: .utf8) else { continue }
             do {
@@ -104,16 +205,29 @@ enum HToolsMCP {
                     send(id: id, result: ["protocolVersion": versions.contains(requested) ? requested : versions[0], "capabilities": ["tools": [:]], "serverInfo": ["name": "htools", "version": "0.1.0"]])
                 case "ping": send(id: id, result: [:])
                 case "tools/list":
-                    send(id: id, result: ["tools": definitions.filter { MCPSettings.isEnabled($0["name"] as? String ?? "") }])
+                    send(id: id, result: ["tools": definitions.filter { isToolAllowed($0["name"] as? String ?? "", activeGroups: activeGroups) }])
                 case "tools/call":
                     do {
                         guard let name = params["name"] as? String else { throw MCPError.message("缺少工具名称") }
                         guard params["arguments"] == nil || params["arguments"] is [String: Any] else { throw MCPError.message("工具参数必须是对象") }
-                        guard MCPSettings.isEnabled(name == "upload_apk_to_pgyer" ? "upload_to_pgyer" : name) else { throw MCPError.message("该工具已在 HTools 的 MCP 管理中关闭") }
+                        guard isToolAllowed(name, activeGroups: activeGroups) else {
+                            if let activeGroups, let group = MCPToolGroup.group(for: name), !activeGroups.contains(group) {
+                                throw MCPError.message("当前 MCP 会话未启用「\(group.title)」分组（\(group.rawValue)）")
+                            }
+                            throw MCPError.message("该工具或所属分组已在 HTools 的 MCP 管理中关闭")
+                        }
                         let value = try await call(name, arguments: params["arguments"] as? [String: Any] ?? [:])
                         if let image = value as? ScreenImage {
+                            var summary = "设备截图：\(image.deviceId)（\(image.width)×\(image.height)"
+                            if image.scaled {
+                                summary += "，原图 \(image.originalWidth)×\(image.originalHeight)"
+                            }
+                            summary += "，\(image.data.count) bytes）"
+                            if let savedPath = image.savedPath {
+                                summary += "，已保存至 \(savedPath)"
+                            }
                             send(id: id, result: ["content": [
-                                ["type": "text", "text": "设备截图：\(image.deviceId)"],
+                                ["type": "text", "text": summary],
                                 ["type": "image", "data": image.data.base64EncodedString(), "mimeType": image.mimeType]
                             ]])
                         } else {
@@ -129,6 +243,39 @@ enum HToolsMCP {
                 sendError(id: NSNull(), code: -32700, message: "Parse error")
             }
         }
+    }
+
+    /// 优先读 CLI `--mcp-groups`（支持 `=value` 或空格分隔），其次读 `HTOOLS_MCP_GROUPS`。
+    private static func parseActiveGroupsFromEnvironment() throws -> Set<MCPToolGroup>? {
+        let args = Array(CommandLine.arguments.dropFirst())
+        for index in args.indices {
+            let arg = args[index]
+            if arg.hasPrefix("--mcp-groups=") {
+                return try MCPToolGroup.parse(String(arg.dropFirst("--mcp-groups=".count)))
+            }
+            if arg == "--mcp-groups" {
+                let next = index + 1
+                guard next < args.count else {
+                    throw NSError(domain: "HToolsMCP", code: 1, userInfo: [NSLocalizedDescriptionKey: "--mcp-groups 缺少参数值"])
+                }
+                return try MCPToolGroup.parse(args[next])
+            }
+        }
+        if let env = ProcessInfo.processInfo.environment["HTOOLS_MCP_GROUPS"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !env.isEmpty {
+            return try MCPToolGroup.parse(env)
+        }
+        return nil
+    }
+
+    private static func isToolAllowed(_ name: String, activeGroups: Set<MCPToolGroup>?) -> Bool {
+        let canonical = MCPToolGroup.canonicalToolName(name)
+        guard MCPSettings.isSingleToolEnabled(canonical) else { return false }
+        if let activeGroups {
+            guard let group = MCPToolGroup.group(for: canonical) else { return false }
+            return activeGroups.contains(group)
+        }
+        return MCPSettings.isEnabled(canonical)
     }
 
     private static func call(_ name: String, arguments: [String: Any]) async throws -> Any {
@@ -161,9 +308,41 @@ enum HToolsMCP {
             let totals = bucket?.totalsByTool ?? [:]
             let rows: [[String: Any]] = Tool.allCases.compactMap { tool in
                 guard let t = totals[tool] else { return nil }
-                return ["tool": tool.rawValue, "inputTokens": t.inputTokens, "cacheReadTokens": t.cacheReadTokens, "cacheCreationTokens": t.cacheCreationTokens, "outputTokens": t.outputTokens, "reasoningTokens": t.reasoningTokens, "totalTokens": t.totalTokens]
+                let modelRows: [[String: Any]] = t.sortedModels.map { item in
+                    [
+                        "model": item.model,
+                        "inputTokens": item.totals.inputTokens,
+                        "cacheReadTokens": item.totals.cacheReadTokens,
+                        "cacheCreationTokens": item.totals.cacheCreationTokens,
+                        "outputTokens": item.totals.outputTokens,
+                        "reasoningTokens": item.totals.reasoningTokens,
+                        "totalTokens": item.totals.totalTokens
+                    ]
+                }
+                return [
+                    "tool": tool.rawValue,
+                    "inputTokens": t.inputTokens,
+                    "cacheReadTokens": t.cacheReadTokens,
+                    "cacheCreationTokens": t.cacheCreationTokens,
+                    "outputTokens": t.outputTokens,
+                    "reasoningTokens": t.reasoningTokens,
+                    "totalTokens": t.totalTokens,
+                    "byModel": modelRows
+                ]
             }
-            return ["period": period, "timezone": timeZone.identifier, "generatedAt": ISO8601DateFormatter().string(from: now), "totalTokens": bucket?.combinedTotal ?? 0, "byTool": rows, "note": "基于本机可读取的记录；与账单不同。部分来源或记录可能不可用，DeepSeek 需要 zstd。"]
+            let byModelRows: [[String: Any]] = (bucket?.sortedModels ?? []).map { item in
+                [
+                    "model": item.model,
+                    "tools": item.sortedTools.map(\.rawValue),
+                    "inputTokens": item.totals.inputTokens,
+                    "cacheReadTokens": item.totals.cacheReadTokens,
+                    "cacheCreationTokens": item.totals.cacheCreationTokens,
+                    "outputTokens": item.totals.outputTokens,
+                    "reasoningTokens": item.totals.reasoningTokens,
+                    "totalTokens": item.totals.totalTokens
+                ]
+            }
+            return ["period": period, "timezone": timeZone.identifier, "generatedAt": ISO8601DateFormatter().string(from: now), "totalTokens": bucket?.combinedTotal ?? 0, "byTool": rows, "byModel": byModelRows, "note": "基于本机可读取的记录；与账单不同。部分来源或记录可能不可用，DeepSeek 需要 zstd。"]
         case "list_ai_processes":
             try validate(arguments, allowed: [])
             let items = ProcessMonitor.scanProcesses().sorted { $0.memoryBytes > $1.memoryBytes }
@@ -181,7 +360,13 @@ enum HToolsMCP {
             }
             return ["tasks": rows, "note": "读取已保存的数据；界面中尚未保存的编辑可能未包含在内。"]
         case "list_devices", "get_device_info", "get_foreground_app", "capture_device_screen":
-            try validate(arguments, allowed: name == "list_devices" ? [] : ["deviceId"])
+            let allowed: Set<String>
+            switch name {
+            case "list_devices": allowed = []
+            case "capture_device_screen": allowed = ["deviceId", "outputPath", "maxDimension", "format", "quality", "returnImage"]
+            default: allowed = ["deviceId"]
+            }
+            try validate(arguments, allowed: allowed)
             let service = try ADBService(requireSelectedDevice: true)
             if name == "list_devices" {
                 let devices = try await service.listDevices()
@@ -190,19 +375,7 @@ enum HToolsMCP {
             let device = try await resolveConnectedDevice(arguments: arguments, service: service)
             service.selectDevice(device)
             if name == "capture_device_screen" {
-                let data = try await service.screenshot(for: device)
-                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                      let type = CGImageSourceGetType(source) as String?,
-                      CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else {
-                    throw MCPError.message("设备返回的截图不是有效图片")
-                }
-                let mimeType: String
-                switch type {
-                case "public.png": mimeType = "image/png"
-                case "public.jpeg": mimeType = "image/jpeg"
-                default: throw MCPError.message("设备返回了不支持的截图格式")
-                }
-                return ScreenImage(deviceId: device.identifier.selectionKey, data: data, mimeType: mimeType)
+                return try await captureDeviceScreen(device: device, service: service, arguments: arguments)
             }
             if name == "get_foreground_app" {
                 return ["deviceId": device.identifier.selectionKey, "package": try await service.foregroundPackage() as Any? ?? NSNull()]
@@ -627,6 +800,232 @@ enum HToolsMCP {
         }
     }
 
+    private static func captureDeviceScreen(
+        device: ADBDevice,
+        service: ADBService,
+        arguments: [String: Any]
+    ) async throws -> Any {
+        let rawOutputPath = try string(arguments, key: "outputPath")
+        let outputPath: String?
+        if let rawOutputPath {
+            let trimmed = rawOutputPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                throw MCPError.message("outputPath 不能为空")
+            }
+            outputPath = trimmed
+        } else {
+            outputPath = nil
+        }
+
+        let returnImage = try bool(arguments, key: "returnImage") ?? (outputPath == nil)
+        guard returnImage || outputPath != nil else {
+            throw MCPError.message("returnImage 为 false 时必须提供 outputPath，以便将截图落盘")
+        }
+
+        let maxDimension: Int?
+        if let requested = try int(arguments, key: "maxDimension") {
+            guard (128...4096).contains(requested) else {
+                throw MCPError.message("maxDimension 必须在 128 到 4096 之间")
+            }
+            maxDimension = requested
+        } else {
+            maxDimension = nil
+        }
+
+        let requestedFormat = try string(arguments, key: "format")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let requestedFormat, requestedFormat != "png" && requestedFormat != "jpeg" {
+            throw MCPError.message("format 必须是 png 或 jpeg")
+        }
+
+        let requestedQuality = try double(arguments, key: "quality")
+        if let requestedQuality, !(0.1...1.0).contains(requestedQuality) {
+            throw MCPError.message("quality 必须在 0.1 到 1.0 之间")
+        }
+        let jpegQuality = requestedQuality ?? 0.8
+
+        let rawData = try await service.screenshot(for: device)
+        let processed = try processScreenshotData(
+            rawData,
+            requestedFormat: requestedFormat,
+            outputPath: outputPath,
+            maxDimension: maxDimension,
+            jpegQuality: jpegQuality,
+            hasExplicitQuality: requestedQuality != nil
+        )
+
+        var savedPath: String?
+        if let outputPath {
+            let fileURL = try resolveScreenshotOutputURL(
+                rawPath: outputPath,
+                deviceId: device.identifier.selectionKey,
+                fileExtension: processed.fileExtension
+            )
+            try processed.data.write(to: fileURL, options: .atomic)
+            savedPath = fileURL.path
+        }
+
+        if returnImage {
+            return ScreenImage(
+                deviceId: device.identifier.selectionKey,
+                data: processed.data,
+                mimeType: processed.mimeType,
+                width: processed.width,
+                height: processed.height,
+                originalWidth: processed.originalWidth,
+                originalHeight: processed.originalHeight,
+                scaled: processed.scaled,
+                savedPath: savedPath
+            )
+        }
+
+        return [
+            "deviceId": device.identifier.selectionKey,
+            "path": savedPath ?? "",
+            "mimeType": processed.mimeType,
+            "width": processed.width,
+            "height": processed.height,
+            "originalWidth": processed.originalWidth,
+            "originalHeight": processed.originalHeight,
+            "sizeBytes": processed.data.count,
+            "scaled": processed.scaled
+        ]
+    }
+
+    private struct ProcessedScreenshot {
+        let data: Data
+        let mimeType: String
+        let fileExtension: String
+        let width: Int
+        let height: Int
+        let originalWidth: Int
+        let originalHeight: Int
+        let scaled: Bool
+    }
+
+    private static func processScreenshotData(
+        _ rawData: Data,
+        requestedFormat: String?,
+        outputPath: String?,
+        maxDimension: Int?,
+        jpegQuality: Double,
+        hasExplicitQuality: Bool
+    ) throws -> ProcessedScreenshot {
+        guard let source = CGImageSourceCreateWithData(rawData as CFData, nil),
+              let sourceType = CGImageSourceGetType(source) as String?,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let originalWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+              let originalHeight = properties[kCGImagePropertyPixelHeight] as? Int,
+              originalWidth > 0, originalHeight > 0 else {
+            throw MCPError.message("设备返回的截图不是有效图片")
+        }
+        guard sourceType == "public.png" || sourceType == "public.jpeg" else {
+            throw MCPError.message("设备返回了不支持的截图格式")
+        }
+
+        let targetType: String
+        if let requestedFormat {
+            targetType = requestedFormat == "jpeg" ? "public.jpeg" : "public.png"
+        } else if let outputPath, !outputPath.hasSuffix("/") {
+            let ext = URL(fileURLWithPath: outputPath).pathExtension.lowercased()
+            if ext == "jpg" || ext == "jpeg" {
+                targetType = "public.jpeg"
+            } else if ext == "png" {
+                targetType = "public.png"
+            } else {
+                targetType = sourceType
+            }
+        } else {
+            targetType = sourceType
+        }
+
+        let mimeType = targetType == "public.jpeg" ? "image/jpeg" : "image/png"
+        let fileExtension = targetType == "public.jpeg" ? "jpg" : "png"
+        let shouldScale = maxDimension.map { max(originalWidth, originalHeight) > $0 } ?? false
+        let needsReencode = shouldScale || targetType != sourceType || (targetType == "public.jpeg" && hasExplicitQuality)
+
+        if !needsReencode {
+            return ProcessedScreenshot(
+                data: rawData,
+                mimeType: mimeType,
+                fileExtension: fileExtension,
+                width: originalWidth,
+                height: originalHeight,
+                originalWidth: originalWidth,
+                originalHeight: originalHeight,
+                scaled: false
+            )
+        }
+
+        let cgImage: CGImage
+        if shouldScale, let maxDimension {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxDimension,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            guard let scaledImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                throw MCPError.message("截图缩放失败")
+            }
+            cgImage = scaledImage
+        } else {
+            guard let originalImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                throw MCPError.message("无法解码设备截图")
+            }
+            cgImage = originalImage
+        }
+
+        let encoded = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(encoded, targetType as CFString, 1, nil) else {
+            throw MCPError.message("无法创建截图编码器")
+        }
+        let destOptions: [CFString: Any] = targetType == "public.jpeg"
+            ? [kCGImageDestinationLossyCompressionQuality: jpegQuality]
+            : [:]
+        CGImageDestinationAddImage(destination, cgImage, destOptions as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            throw MCPError.message("截图编码失败")
+        }
+
+        return ProcessedScreenshot(
+            data: encoded as Data,
+            mimeType: mimeType,
+            fileExtension: fileExtension,
+            width: cgImage.width,
+            height: cgImage.height,
+            originalWidth: originalWidth,
+            originalHeight: originalHeight,
+            scaled: shouldScale
+        )
+    }
+
+    private static func resolveScreenshotOutputURL(
+        rawPath: String,
+        deviceId: String,
+        fileExtension: String
+    ) throws -> URL {
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        let exists = fm.fileExists(atPath: expanded, isDirectory: &isDir)
+        let treatAsDirectory = rawPath.hasSuffix("/") || (exists && isDir.boolValue)
+
+        let targetURL: URL
+        if treatAsDirectory {
+            let safeDevice = deviceId.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            let fileName = "htools-screen-\(String(safeDevice))-\(formatter.string(from: Date())).\(fileExtension)"
+            targetURL = URL(fileURLWithPath: expanded, isDirectory: true).appendingPathComponent(fileName)
+        } else {
+            targetURL = URL(fileURLWithPath: expanded)
+        }
+
+        try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return targetURL
+    }
+
     private static func validate(_ arguments: [String: Any], allowed: Set<String>) throws {
         guard Set(arguments.keys).isSubset(of: allowed) else { throw MCPError.message("存在不支持的参数") }
     }
@@ -656,6 +1055,15 @@ enum HToolsMCP {
         if let num = value as? NSNumber { return num.intValue }
         if let str = value as? String, let num = Int(str) { return num }
         throw MCPError.message("\(key) 必须是整数")
+    }
+
+    private static func double(_ arguments: [String: Any], key: String) throws -> Double? {
+        guard let value = arguments[key] else { return nil }
+        if let num = value as? Double { return num }
+        if let num = value as? Int { return Double(num) }
+        if let num = value as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() { return num.doubleValue }
+        if let str = value as? String, let num = Double(str) { return num }
+        throw MCPError.message("\(key) 必须是数字")
     }
 
     private static func bool(_ arguments: [String: Any], key: String) throws -> Bool? {
@@ -752,6 +1160,12 @@ enum HToolsMCP {
         let deviceId: String
         let data: Data
         let mimeType: String
+        let width: Int
+        let height: Int
+        let originalWidth: Int
+        let originalHeight: Int
+        let scaled: Bool
+        let savedPath: String?
     }
 
     private enum MCPError: LocalizedError {

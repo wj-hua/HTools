@@ -47,10 +47,21 @@ enum CodexParser {
         defer { try? handle.close() }
 
         var events: [UsageEvent] = []
-        for data in LineReader(handle: handle, containing: "\"token_count\"") {
+        var currentModel: String?
+        for data in LineReader(handle: handle, containingAny: ["\"turn_context\"", "\"token_count\""]) {
             guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  obj["type"] as? String == "event_msg",
-                  let payload = obj["payload"] as? [String: Any],
+                  let type = obj["type"] as? String,
+                  let payload = obj["payload"] as? [String: Any]
+            else { continue }
+
+            if type == "turn_context" {
+                if let model = payload["model"] as? String, !model.isEmpty {
+                    currentModel = model
+                }
+                continue
+            }
+
+            guard type == "event_msg",
                   payload["type"] as? String == "token_count",
                   let info = payload["info"] as? [String: Any],
                   let usage = info["last_token_usage"] as? [String: Any]
@@ -90,7 +101,8 @@ enum CodexParser {
                 cacheReadTokens: cacheReadTokens,
                 cacheCreationTokens: 0,
                 outputTokens: outputTokens,
-                reasoningTokens: reasoningTokens
+                reasoningTokens: reasoningTokens,
+                model: currentModel
             ))
         }
         return events

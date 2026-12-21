@@ -1,4 +1,5 @@
 import AppKit
+import FinderMenuKit
 import Foundation
 import Security
 import SwiftUI
@@ -299,7 +300,7 @@ enum PgyerError: LocalizedError {
 /// 蒲公英 API 2.0 快速上传：获取上传凭证 → 上传文件 → 轮询发布结果。
 /// 文档：https://www.pgyer.com/doc/view/api_upload
 enum PgyerService {
-    static let supportedExtensions: Set<String> = ["apk", "ipa", "hap"]
+    static let supportedExtensions = FinderMenuRequest.pgyerSupportedExtensions
     static let apiKeyPageURL = URL(string: "https://www.pgyer.com/account/api")!
 
     private static let baseURL = URL(string: "https://www.pgyer.com/apiv2/app/")!

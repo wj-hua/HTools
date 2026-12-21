@@ -59,6 +59,9 @@ enum DeepSeekHarnessParser {
             else { continue }
 
             func tokens(_ key: String) -> Int { max(0, usage[key] as? Int ?? 0) }
+            let message = payload["message"] as? [String: Any]
+            let model = ((message?["source"] as? [String: Any])?["model"] as? String)
+                ?? (payload["model"] as? String)
             let event = UsageEvent(
                 tool: .deepseek,
                 date: Date(timeIntervalSince1970: time / 1000),
@@ -67,7 +70,8 @@ enum DeepSeekHarnessParser {
                 cacheCreationTokens: tokens("cacheWriteTokens"),
                 outputTokens: tokens("outputTokens"),
                 reasoningTokens: 0,
-                requestID: ((payload["message"] as? [String: Any])?["id"] as? String
+                model: model,
+                requestID: ((message?["id"] as? String)
                     ?? payload["compactionId"] as? String).map { "dsh:\($0)" }
             )
             guard event.totalTokens > 0 else { continue }

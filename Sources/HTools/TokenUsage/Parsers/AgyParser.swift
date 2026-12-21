@@ -112,6 +112,15 @@ enum AgyParser {
 
             guard uncachedInput > 0 || cachedInput > 0 || totalOutput > 0 else { continue }
 
+            // Field 19 holds the model ID (e.g. "gemini-4-neon"); fall back to field 21
+            // (display name) if an older/newer record omits it.
+            let model = AgyProtoReader.first(nested, number: 19)
+                .flatMap(AgyProtoReader.string)
+                .flatMap { $0.isEmpty ? nil : $0 }
+                ?? AgyProtoReader.first(nested, number: 21)
+                .flatMap(AgyProtoReader.string)
+                .flatMap { $0.isEmpty ? nil : $0 }
+
             let date = stepTimestamps.last(where: { $0.key <= idx })?.value ?? fallbackDate
             events.append(UsageEvent(
                 tool: .agy,
@@ -120,7 +129,8 @@ enum AgyParser {
                 cacheReadTokens: cachedInput,
                 cacheCreationTokens: 0,
                 outputTokens: resolvedContentTokens,
-                reasoningTokens: thinkingTokens
+                reasoningTokens: thinkingTokens,
+                model: model
             ))
         }
         return events
